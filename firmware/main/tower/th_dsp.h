@@ -45,7 +45,13 @@ typedef struct {
 
 void th_dsp_init(void);
 
-/* raw: packed words (I in bits 0-9, Q in bits 10-19, both signed). It is
+/* The C6 writes (I, -Q) to the dump, and CAP20 preserves those bits.
+ * Convert at the input boundary so positive frequency always means RF > LO. */
+static inline int th_sx10(uint32_t v) { return (int)(v & 511u) - (int)(v & 512u); }
+static inline int th_i(uint32_t word) { return th_sx10(word); }
+static inline int th_q(uint32_t word) { return -th_sx10(word >> 10); }
+
+/* raw: packed words (I in bits 0-9, -Q in bits 10-19, both signed). It is
  * overwritten (used as scratch). Returns the number of output samples. */
 int th_decimate(uint32_t *raw, int n, float shift_hz, th_cs16 *out, th_level_t *level);
 

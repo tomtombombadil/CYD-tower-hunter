@@ -11,7 +11,7 @@ typedef struct {
     float mhz;          /* carrier centre (corrected to the 100 kHz raster) */
     float width_mhz;    /* occupied width seen in the panorama */
     const char *band;
-    int pci;            /* strongest PCI heard, -1 if only the PSS */
+    int pci;            /* confirmed PCI, -1 for a manual tune */
     int pcis_seen;      /* distinct PCIs heard on this carrier */
     bool tdd;
     float level_db;     /* dB above the noise floor, at scan time */
@@ -37,7 +37,7 @@ typedef struct {
 
 /* One burst on `mhz` (carrier centre, any 100 kHz step): capture, decimate,
  * detect. Returns false if the capture failed. *found tells whether a cell
- * was decoded into *cell. */
+ * was decoded into *cell. Pass NULL for cell to measure power only. */
 bool th_measure(float mhz, th_rx_state_t *rx, float cfo_span, th_level_t *level, th_cell_t *cell, bool *found);
 
 /* Sweep the bands, fill carriers (strongest first), return how many. */

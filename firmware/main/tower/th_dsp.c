@@ -100,8 +100,6 @@ static void sss_seq(int nid1, int nid2, int half, int8_t d[62]) {
     }
 }
 
-static inline int sx10(uint32_t v) { return (int)((int32_t)(v << 22) >> 22); }
-
 int th_decimate(uint32_t *raw, int n, float shift_hz, th_cs16 *out, th_level_t *level) {
     th_cs16 *x = (th_cs16 *)raw;  /* in place: one 32-bit word per sample */
     uint32_t phase = 0;
@@ -110,7 +108,7 @@ int th_decimate(uint32_t *raw, int n, float shift_hz, th_cs16 *out, th_level_t *
     int64_t raw_e = 0;
     for (int j = 0; j < n; j++) {
         uint32_t w = raw[j];
-        int i = sx10(w), q = sx10(w >> 10);
+        int i = th_i(w), q = th_q(w);
         int ai = i < 0 ? -i : i, aq = q < 0 ? -q : q;
         if (ai > peak) peak = ai;
         if (aq > peak) peak = aq;
@@ -150,13 +148,20 @@ static inline uint32_t cmag(int64_t re, int64_t im) {
     return (uint32_t)((a * 61 + b * 25) >> 6 >> 8);
 }
 
-/* Template rotated by fo (Hz). */
+/* Reuse the mixer table instead of evaluating trigonometric functions
+ * per sample on the C6 (no hardware floating-point unit). */
+static uint32_t phase_step(float hz) {
+    return (uint32_t)(int64_t)llroundf(hz * (4294967296.0f / TH_FS));
+}
+
 static void rotated(int u, float fo, th_cs16 *t) {
-    for (int i = 0; i < TH_NSYM; i++) {
-        float a = 2 * PI_F * fo * i / TH_FS, c = cosf(a), s = sinf(a);
-        float re = pss_t[u][i].re, im = pss_t[u][i].im;
-        t[i].re = (int16_t)lrintf(re * c - im * s);
-        t[i].im = (int16_t)lrintf(re * s + im * c);
+    uint32_t step = phase_step(fo), phase = 1u << (31 - SIN_BITS);
+    for (int i = 0; i < TH_NSYM; i++, phase += step) {
+        unsigned k = phase >> (32 - SIN_BITS);
+        int s = sin_tab[k], c = sin_tab[(k + SIN_N / 4) & (SIN_N - 1)];
+        int re = pss_t[u][i].re, im = pss_t[u][i].im;
+        t[i].re = (int16_t)((re * c - im * s + 8192) >> 14);
+        t[i].im = (int16_t)((re * s + im * c + 8192) >> 14);
     }
 }
 
@@ -184,17 +189,46 @@ static void demod(const th_cs16 *y, int n, float start, float cfo, float out[62]
     int i0 = (int)floorf(start);
     for (int k = 0; k < 62; k++) {
         float f = SCS * sc_of(k);
-        float re = 0, im = 0;
-        for (int i = 0; i < TH_NSYM && i0 + i < n; i++) {
-            if (i0 + i < 0) continue;
-            float tt = (i0 + i - start) / TH_FS, tabs = (float)(i0 + i) / TH_FS;
-            float a = -2 * PI_F * (f * tt + cfo * tabs), c = cosf(a), s = sinf(a);
+        uint32_t phase = phase_step(-f * (i0 - start) - cfo * i0) + (1u << (31 - SIN_BITS));
+        uint32_t step = phase_step(-f - cfo);
+        int64_t re = 0, im = 0;
+        for (int i = 0; i < TH_NSYM && i0 + i < n; i++, phase += step) {
+            unsigned ix = phase >> (32 - SIN_BITS);
+            int s = sin_tab[ix], c = sin_tab[(ix + SIN_N / 4) & (SIN_N - 1)];
             re += y[i0 + i].re * c - y[i0 + i].im * s;
             im += y[i0 + i].re * s + y[i0 + i].im * c;
         }
-        out[k][0] = re / TH_NSYM;
-        out[k][1] = im / TH_NSYM;
+        out[k][0] = (float)re / (16383 * TH_NSYM);
+        out[k][1] = (float)im / (16383 * TH_NSYM);
     }
+}
+
+/* Once the crystal is calibrated, use a single coherent PSS filter.
+ * The uncalibrated search needs multiple timing/frequency hypotheses. */
+static cand_t locked_pss(const th_cs16 *y, int m, int u, float fo, th_cs16 *t) {
+    rotated(u, fo, t);
+    cand_t best = {.nid2 = u, .cfo = fo};
+    /* Bound the 133-term complex dot product even at full-scale ADC input.
+     * The template is Q11 and the filtered samples have 8x headroom. */
+    for (int i = 0; i < TH_NSYM; i++) {
+        t[i].re >>= 2;
+        t[i].im >>= 2;
+    }
+    float scale = 16.0f / (float)pss_e[u];
+    for (int k = 0; k < m; k++) {
+        int32_t re = 0, im = 0;
+        const th_cs16 *p = y + k;
+        for (int i = 0; i < TH_NSYM; i++) {
+            re += p[i].re * t[i].re + p[i].im * t[i].im;
+            im += p[i].im * t[i].re - p[i].re * t[i].im;
+        }
+        float power = ((float)re * re + (float)im * im) * scale;
+        if (power > best.metric * ewin[k]) {
+            best.metric = power / ewin[k];
+            best.pos = k;
+        }
+    }
+    return best;
 }
 
 bool th_detect(const th_cs16 *y, int n, float cfo_center, float cfo_span, float threshold, th_cell_t *cell) {
@@ -210,11 +244,21 @@ bool th_detect(const th_cs16 *y, int n, float cfo_center, float cfo_span, float 
         }
     }
 
+    th_cs16 t[TH_NSYM];
+    cand_t ref[2 * NCAND];
+    int nref = 0;
+    float top = 0;
+    if (cfo_span == 0) {
+        for (int u = 0; u < 3; u++) {
+            cand_t hit = locked_pss(y, m, u, cfo_center, t);
+            ref[nref++] = hit;
+            if (hit.metric > top) top = hit.metric;
+        }
+    } else {
     /* Stage 1: 8 segments of ~8 us, combined non-coherently, tolerate about
      * +-45 kHz each; hypotheses every 70 kHz cover the span. */
     cand_t cand[NCAND] = {0};
-    th_cs16 t[TH_NSYM];
-    int nf = (int)(cfo_span / 70e3f + 0.999f);
+    int nf = cfo_span <= 45e3f ? 0 : (int)(cfo_span / 70e3f + 0.999f);
     for (int u = 0; u < 3; u++)
         for (int fi = -nf; fi <= nf; fi++) {
             float fo = cfo_center + fi * 70e3f;
@@ -249,9 +293,6 @@ bool th_detect(const th_cs16 *y, int n, float cfo_center, float cfo_span, float 
      * (+-45 kHz, +-12 samples). A Zadoff-Chu PSS also correlates at a shifted
      * time when the frequency is off by about two subcarriers, so keep both the
      * best point and the best point away from it; stage 3 picks via the SSS. */
-    cand_t ref[2 * NCAND];
-    int nref = 0;
-    float top = 0;
     for (int j = 0; j < NCAND; j++) {
         if (cand[j].metric < 0.2f) continue; /* noise stays below ~0.15 */
         cand_t grid[31];
@@ -287,6 +328,7 @@ bool th_detect(const th_cs16 *y, int n, float cfo_center, float cfo_span, float 
             if (b.metric > top) top = b.metric;
         }
     }
+    }
     if (top < threshold) return false;
 
     /* Stage 3: the PSS cannot tell an offset of ~2 subcarriers from a timing
@@ -318,8 +360,24 @@ bool th_detect(const th_cs16 *y, int n, float cfo_center, float cfo_span, float 
                 float a = H[k][0] - H[k - 1][0], b = H[k][1] - H[k - 1][1];
                 dn += a * a + b * b;
             }
-            z[k] = S[k][0] * H[k][0] + S[k][1] * H[k][1];  /* Re(S * conj(H)) */
             zn += S[k][0] * S[k][0] + S[k][1] * S[k][1];
+        }
+        /* Neighbouring tones see almost the same channel. Smooth the noisy
+         * PSS estimate before equalising the SSS, keeping the DC gap intact. */
+        float smooth_hp = 0;
+        for (int k = 0; k < 62; k++) {
+            float re = 0, im = 0;
+            int count = 0;
+            for (int j = k - 2; j <= k + 2; j++) {
+                if (j < 0 || j >= 62 || (j < 31) != (k < 31)) continue;
+                re += H[j][0];
+                im += H[j][1];
+                count++;
+            }
+            re /= count;
+            im /= count;
+            smooth_hp += re * re + im * im;
+            z[k] = S[k][0] * re + S[k][1] * im;
         }
         float bs = -1e30f;
         int bh = 0, bn = 0;
@@ -331,7 +389,7 @@ bool th_detect(const th_cs16 *y, int n, float cfo_center, float cfo_span, float 
                 for (int k = 0; k < 62; k++) s += q[k] * z[k];
                 if (s > bs) { bs = s; bh = h; bn = i; }
             }
-        float quality = bs / (sqrtf(zn * hp) + 1e-9f);
+        float quality = bs / (sqrtf(zn * smooth_hp) + 1e-9f);
         if (quality > bestq) {
             bestq = quality;
             float noise = dn / 2 + 1e-9f;

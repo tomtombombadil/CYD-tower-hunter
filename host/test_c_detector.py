@@ -24,16 +24,18 @@ def build():
 
 def pack(iq: np.ndarray, rms: float = 60.0) -> bytes:
     x = iq / np.sqrt(np.mean(np.abs(iq) ** 2)) * rms
-    i = np.clip(np.round(x.real), -511, 511).astype(np.int32)
-    q = np.clip(np.round(x.imag), -511, 511).astype(np.int32)
+    i = np.clip(np.round(x.real), -512, 511).astype(np.int32)
+    # ESP-SDR writes (I, -Q) to both the C6 dump and CAP20 payload.
+    q = np.clip(np.round(-x.imag), -512, 511).astype(np.int32)
     w = (i & 0x3FF) | ((q & 0x3FF) << 10)
     return w.astype("<u4").tobytes()
 
 
 def run(iq, shift=0.0, span=100e3, rms=60.0):
-    with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as f:
+    with tempfile.NamedTemporaryFile(suffix=".bin") as f:
         f.write(pack(iq, rms))
-    out = subprocess.check_output([str(EXE), f.name, str(shift), str(span)], text=True)
+        f.flush()
+        out = subprocess.check_output([str(EXE), f.name, str(shift), str(span)], text=True)
     return json.loads(out)
 
 

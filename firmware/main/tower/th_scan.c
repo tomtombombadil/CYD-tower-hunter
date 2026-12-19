@@ -6,7 +6,7 @@
 
 #include "th_app.h"
 
-#define BIN_HZ 62500.0f         /* 256-point FFT at 16 MS/s */
+#define BINS_PER_MHZ 16          /* 256-point FFT at 16 MS/s */
 #define NFFT 256
 #define KEEP 80                 /* use bins -80..79: the central 10 MHz */
 #define PANO_CAPTURE 4096
@@ -21,12 +21,12 @@ typedef struct {
     const char *name;
 } band_t;
 
-/* LTE downlink ranges the ESP32-C6 receiver reaches (about 1950-2850 MHz).
+/* US LTE downlink ranges to try. The lower edge of PCS varies by board.
  * Names are the North American ones; B4/66 also covers Europe/Asia's B1
  * (2110-2170) and B41 overlaps B7 (2620-2690). */
 static const band_t bands[] = {
-    {1950, 1995, "B2/25"},
     {2110, 2200, "B4/66"},
+    {1930, 1995, "B2/25"},
     {2350, 2360, "B30"},
     {2496, 2690, "B41"},
 };
@@ -47,7 +47,8 @@ static float *acc, *spec;
 static int32_t *fre, *fim;
 static int16_t *pano, *sorted;
 static th_cs16 *ybuf;
-#define PANO_BINS 5600
+#define PANO_BINS (360 * BINS_PER_MHZ)
+#define MAX_GUESSES 24
 
 static void fft_init(void) {
     for (int i = 0; i < NFFT / 2; i++) {
@@ -92,8 +93,6 @@ static void fft(int32_t *re, int32_t *im) {
     }
 }
 
-static inline int sx10(uint32_t v) { return (int)((int32_t)(v << 22) >> 22); }
-
 /* Averaged power spectrum (dB) of one capture, for the central 2*KEEP bins. */
 static bool spectrum(int lo_mhz, float *out_db, int *peak) {
     uint32_t *raw;
@@ -104,14 +103,14 @@ static bool spectrum(int lo_mhz, float *out_db, int *peak) {
     /* Remove the LO leak's DC offset before windowing so its skirt stays narrow. */
     int32_t mi = 0, mq = 0;
     for (int i = 0; i < PANO_CAPTURE; i++) {
-        mi += sx10(raw[i]);
-        mq += sx10(raw[i] >> 10);
+        mi += th_i(raw[i]);
+        mq += th_q(raw[i]);
     }
     mi /= PANO_CAPTURE;
     mq /= PANO_CAPTURE;
     for (int s = 0; s + NFFT <= PANO_CAPTURE; s += NFFT) {
         for (int i = 0; i < NFFT; i++) {
-            int a = sx10(raw[s + i]), b = sx10(raw[s + i] >> 10);
+            int a = th_i(raw[s + i]), b = th_q(raw[s + i]);
             if (abs(a) > pk) pk = abs(a);
             if (abs(b) > pk) pk = abs(b);
             a -= mi;
@@ -144,7 +143,15 @@ bool th_measure(float mhz, th_rx_state_t *rx, float cfo_span, th_level_t *level,
     if (!th_radio_capture((unsigned)lo, BURST, &raw)) return false;
     int n = th_decimate(raw, BURST, (mhz - lo) * 1e6f, y, level);
     float cfo_center = rx->xtal_known ? mhz * rx->xtal_ppb * 1e-3f : 0;
-    *found = th_detect(y, n, cfo_center, cfo_span, 0.25f, cell);
+    /* A weak pair can still be identified by repetition. Never expose a
+     * PSS-only hit or an implausible offset as a decoded cell. */
+    if (cell) {
+        float span = rx->xtal_known ? cfo_span : 45000;
+        *found = th_detect(y, n, cfo_center, span, 0.20f, cell)
+                 && cell->pci >= 0 && cell->metric >= 0.19f && cell->sss_quality >= 0.32f
+                 && fabsf(cell->cfo_hz - cfo_center) <= (rx->xtal_known ? 8500 : 45000)
+                 && (mhz >= 2496 || !cell->tdd);
+    }
     return true;
 }
 
@@ -154,8 +161,29 @@ static int cmp_i16(const void *a, const void *b) {
 }
 
 typedef struct {
-    float mhz, width;
+    float mhz, width, score;
 } guess_t;
+
+/* Keep the best candidates across bands. Adjacent occupied channels can
+ * look like one very wide block, so do not let it consume every slot. */
+static void propose(guess_t *list, int *count, float centre, float width, float score) {
+    centre = roundf(centre * 10) / 10;
+    int i = 0;
+    while (i < *count && fabsf(list[i].mhz - centre) > 0.05f) i++;
+    if (i < *count && list[i].score >= score) return;
+    if (i == *count) {
+        if (i < MAX_GUESSES) (*count)++;
+        else {
+            i--;
+            if (score <= list[i].score) return;
+        }
+    }
+    while (i > 0 && score > list[i - 1].score) {
+        list[i] = list[i - 1];
+        i--;
+    }
+    list[i] = (guess_t){centre, width, score};
+}
 
 int th_scan(th_rx_state_t *rx, th_carrier_t *carriers, th_scan_cb progress, th_cancel_cb cancel, void *ctx) {
     if (!fft_ready) fft_init();
@@ -164,9 +192,10 @@ int th_scan(th_rx_state_t *rx, th_carrier_t *carriers, th_scan_cb progress, th_c
     int total = 0, steps = 0;
     for (int b = 0; b < NBANDS; b++) {
         band_off[b] = total;
-        total += (int)((bands[b].end - bands[b].start) * 1e6f / BIN_HZ);
+        total += (bands[b].end - bands[b].start) * BINS_PER_MHZ;
         steps += (bands[b].end - bands[b].start + 9) / 10;
     }
+    if (total > PANO_BINS) return 0;
     band_off[NBANDS] = total;
     th_scan_progress_t pr = {.steps = steps, .phase = "sweep"};
 
@@ -174,6 +203,7 @@ int th_scan(th_rx_state_t *rx, th_carrier_t *carriers, th_scan_cb progress, th_c
      * anything clips (a tower next door can). */
     for (int attempt = 0; attempt < 5; attempt++) {
         bool clipped = false;
+        for (int i = 0; i < total; i++) pano[i] = INT16_MIN;
         int maxpeak = 0;
         pr.step = 0;
         th_radio_set_gain(rx->gain);
@@ -185,64 +215,80 @@ int th_scan(th_rx_state_t *rx, th_carrier_t *carriers, th_scan_cb progress, th_c
                 pr.step++;
                 int peak;
                 if (!spectrum(lo, spec, &peak)) continue;
+                /* A transient spike should not reduce gain for every band. */
+                if (peak >= 500 && !spectrum(lo, spec, &peak)) continue;
                 if (peak > maxpeak) maxpeak = peak;
-                if (peak >= 500) { clipped = true; break; }
-                for (int i = 0; i < 2 * KEEP; i++) {
-                    float f = lo * 1e6f + (i - KEEP) * BIN_HZ;
-                    int idx = (int)floorf((f - bands[b].start * 1e6f) / BIN_HZ);
-                    if (idx >= 0 && band_off[b] + idx < band_off[b + 1]) pano[band_off[b] + idx] = (int16_t)(spec[i] * 10);
-                }
+                if (peak >= 500 && rx->gain > 8 && attempt < 4) { clipped = true; break; }
+                /* Never subtract rounded GHz floats and floor to a bin. */
+                int base = band_off[b] + (lo - bands[b].start) * BINS_PER_MHZ - KEEP;
+                for (int i = 0; i < 2 * KEEP && base + i < band_off[b + 1]; i++)
+                    pano[base + i] = (int16_t)(spec[i] * 10);
             }
         }
         if (clipped && rx->gain > 8) { rx->gain -= 8; continue; }
-        if (!clipped && maxpeak < 40 && rx->gain + 8 <= th_radio_gain_max()) { rx->gain += 8; continue; }
+        if (attempt < 4 && !clipped && maxpeak < 40 && rx->gain + 8 <= th_radio_gain_max()) { rx->gain += 8; continue; }
         break;
     }
 
-    /* Noise floor: the panorama's 5th percentile (guard bands between carriers). */
-    memcpy(sorted, pano, total * sizeof(int16_t));
-    qsort(sorted, total, sizeof(int16_t), cmp_i16);
-    float floor = sorted[total / 20] / 10.0f;
-
-    /* Occupied runs, 5-bin smoothed, more than OCC_DB over the floor. */
-    guess_t guess[24];
+    /* Compare each band with its own noise floor. The C6 front end has
+     * several dB of gain variation between PCS and AWS. */
+    guess_t guess[MAX_GUESSES];
     int ng = 0;
     int quiet_idx = 0;
     float quiet_db = 1e9f;
     static const float std_w[] = {4.5f, 9.0f, 13.5f, 18.0f};
     for (int b = 0; b < NBANDS; b++) {
+        int valid = 0;
+        for (int j = band_off[b]; j < band_off[b + 1]; j++)
+            if (pano[j] != INT16_MIN) sorted[valid++] = pano[j];
+        if (!valid) continue;
+        qsort(sorted, valid, sizeof(int16_t), cmp_i16);
+        float floor = sorted[valid / 20] / 10.0f;
+        /* Weak and adjoining 10 MHz FDD deployments may have no visible
+         * edges. Test their nominal allocation centres as well. */
+        if (bands[b].end <= 2360)
+            for (int f = bands[b].start + 5; f + 5 <= bands[b].end; f += 10)
+                propose(guess, &ng, (float)f, 9.0f, 1.0f);
         int run0 = -1, gap = 0;
         for (int i = band_off[b]; i <= band_off[b + 1]; i++) {
             float s = 0;
             int c = 0;
             for (int k = i - 2; k <= i + 2; k++)
-                if (k >= band_off[b] && k < band_off[b + 1]) { s += pano[k] / 10.0f; c++; }
+                if (k >= band_off[b] && k < band_off[b + 1] && pano[k] != INT16_MIN) { s += pano[k] / 10.0f; c++; }
             s = c ? s / c : floor;
-            if (i < band_off[b + 1] && s < quiet_db && i - band_off[b] > 12 && band_off[b + 1] - i > 12) {
+            if (i < band_off[b + 1] && c == 5 && s < quiet_db && i - band_off[b] > 12 && band_off[b + 1] - i > 12) {
                 quiet_db = s;
                 quiet_idx = i;
             }
-            bool occ = i < band_off[b + 1] && s > floor + OCC_DB;
+            bool occ = i < band_off[b + 1] && pano[i] != INT16_MIN && s > floor + OCC_DB;
             if (occ) {
                 if (run0 < 0) run0 = i;
                 gap = 0;
             } else if (run0 >= 0 && (++gap > 3 || i == band_off[b + 1])) {
                 int run1 = i - gap;
-                float w = (run1 - run0 + 1) * BIN_HZ / 1e6f;
-                float lo_mhz = bands[b].start + (run0 - band_off[b]) * BIN_HZ / 1e6f;
+                float w = (run1 - run0 + 1) / (float)BINS_PER_MHZ;
+                float lo_mhz = bands[b].start + (run0 - band_off[b]) / (float)BINS_PER_MHZ;
                 float hi_mhz = lo_mhz + w;
                 run0 = -1;
                 if (w < 3.5f) continue;
                 bool single = false;
                 for (int k = 0; k < 4; k++)
                     if (fabsf(w - std_w[k]) < 1.2f) single = true;
-                if (single && ng < 24) guess[ng++] = (guess_t){(lo_mhz + hi_mhz) / 2, w};
-                else
-                    for (int k = 0; k < 4 && ng < 22; k++)
+                if (single) {
+                    float mid = (lo_mhz + hi_mhz) / 2;
+                    float grid = roundf(mid / 2.5f) * 2.5f;
+                    if (fabsf(grid - mid) <= 0.35f) propose(guess, &ng, grid, w, 3);
+                    propose(guess, &ng, mid, w, 2);
+                    /* A single coarse edge bin can change the rounded raster point. */
+                    propose(guess, &ng, mid - 0.1f, w, 1.5f);
+                    propose(guess, &ng, mid + 0.1f, w, 1.5f);
+                } else {
+                    for (int k = 0; k < 4; k++)
                         if (std_w[k] < w) {
-                            guess[ng++] = (guess_t){lo_mhz + std_w[k] / 2, std_w[k]};
-                            guess[ng++] = (guess_t){hi_mhz - std_w[k] / 2, std_w[k]};
+                            propose(guess, &ng, lo_mhz + std_w[k] / 2, std_w[k], 0);
+                            propose(guess, &ng, hi_mhz - std_w[k] / 2, std_w[k], 0);
                         }
+                }
             }
         }
     }
@@ -252,14 +298,20 @@ int th_scan(th_rx_state_t *rx, th_carrier_t *carriers, th_scan_cb progress, th_c
     float quiet_mhz = 0;
     for (int b = 0; b < NBANDS; b++)
         if (quiet_idx >= band_off[b] && quiet_idx < band_off[b + 1])
-            quiet_mhz = bands[b].start + (quiet_idx - band_off[b]) * BIN_HZ / 1e6f;
-    rx->floor_db = 0;
+            quiet_mhz = bands[b].start + (quiet_idx - band_off[b]) / (float)BINS_PER_MHZ;
+    if (!ng || !quiet_mhz) return 0;
+    float reference = 0;
+    int refs = 0;
     for (int k = 0; k < 3; k++) {
         th_level_t lv;
-        th_cell_t c;
         bool f;
-        if (th_measure(quiet_mhz, rx, 0, &lv, &c, &f)) rx->floor_db += lv.power_db / 3;
+        if (th_measure(quiet_mhz, rx, 0, &lv, NULL, &f)) {
+            reference += lv.power_db;
+            refs++;
+        }
     }
+    if (!refs) return 0;
+    rx->floor_db = reference / refs;
 
     /* Confirm each guess by decoding its sync signals. */
     int nc = 0;
@@ -275,46 +327,46 @@ int th_scan(th_rx_state_t *rx, th_carrier_t *carriers, th_scan_cb progress, th_c
         pr.mhz = mhz;
         pr.found = nc;
         th_carrier_t car = {.mhz = mhz, .width_mhz = guess[g].width, .pci = -1};
-        int pcis[8], npcis = 0, decodes = 0;
-        float best = 0, power = 0;
-        int powers = 0;
-        bool any = false;
-        for (int burst = 0; burst < 14 && decodes < 3; burst++) {
+        /* The sync pair occurs once per 5 ms. A one-off best match among
+         * hundreds of SSS hypotheses is not enough to identify a cell. */
+        struct { int pci; float cfo, quality; bool tdd; } seen[8];
+        int nseen = 0, powers = 0;
+        float power = 0;
+        for (int burst = 0; burst < (nseen ? 48 : 20); burst++) {
             if (cancel && cancel(ctx)) return nc;
-            if (progress) progress(&pr, ctx);
+            if (progress && !burst) progress(&pr, ctx);
             th_level_t lv;
             th_cell_t cell;
             bool found;
-            float span = rx->xtal_known ? 120e3f : 140e3f;
-            if (!th_measure(car.mhz, rx, span, &lv, &cell, &found)) continue;
+            /* One segmented template already spans +/-45 kHz, enough
+             * for a grid-aligned carrier and the board's crystal error. */
+            if (!th_measure(car.mhz, rx, 0, &lv, &cell, &found)) continue;
             power += lv.power_db;
             powers++;
             if (!found) continue;
-            /* Our guess can be off by whole 100 kHz raster steps; the crystal
-             * error is the remainder. Learn it from the first good cell. */
-            float xtal_hz = rx->xtal_known ? car.mhz * rx->xtal_ppb * 1e-3f : 0;
-            float steps100 = roundf((cell.cfo_hz - xtal_hz) / 100e3f);
-            if (!rx->xtal_known && cell.pci >= 0 && cell.sss_quality > 0.5f) {
-                rx->xtal_ppb = (cell.cfo_hz - steps100 * 100e3f) / (car.mhz + steps100 * 0.1f) * 1e3f;
-                rx->xtal_known = true;
-            }
-            if (steps100 != 0) car.mhz += steps100 * 0.1f;
-            any = true;
-            if (cell.pci >= 0 && cell.sss_quality > 0.5f) {
-                decodes++;
-                bool seen = false;
-                for (int k = 0; k < npcis; k++) seen |= pcis[k] == cell.pci;
-                if (!seen && npcis < 8) pcis[npcis++] = cell.pci;
-            }
-            if (cell.metric > best) {
-                best = cell.metric;
-                if (cell.pci >= 0 && cell.sss_quality > 0.5f) car.pci = cell.pci;
+            for (int k = 0; k < nseen; k++) {
+                if (seen[k].pci != cell.pci || seen[k].tdd != cell.tdd ||
+                    fabsf(seen[k].cfo - cell.cfo_hz) > 5500 ||
+                    (seen[k].quality < 0.40f && cell.sss_quality < 0.40f)) continue;
+                car.pci = cell.pci;
+                car.pcis_seen = 1;
                 car.tdd = cell.tdd;
                 car.snr_db = cell.snr_db;
+                if (!rx->xtal_known) {
+                    rx->xtal_ppb = (cell.cfo_hz + seen[k].cfo) * 500.0f / car.mhz;
+                    rx->xtal_known = true;
+                }
+                break;
+            }
+            if (car.pci >= 0) break;
+            if (nseen < 8) {
+                seen[nseen].pci = cell.pci;
+                seen[nseen].cfo = cell.cfo_hz;
+                seen[nseen].quality = cell.sss_quality;
+                seen[nseen++].tdd = cell.tdd;
             }
         }
-        if (!any) continue;
-        car.pcis_seen = npcis;
+        if (car.pci < 0) continue;
         car.band = th_band_name(car.mhz);
         car.level_db = (powers ? power / powers : 0) - rx->floor_db;
         bool dup2 = false;

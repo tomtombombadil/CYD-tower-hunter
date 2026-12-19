@@ -96,7 +96,7 @@ static void xtal_load(void) {
     nvs_handle_t h;
     if (nvs_open("tower", NVS_READONLY, &h) == ESP_OK) {
         int32_t v;
-        if (nvs_get_i32(h, "xtal_ppb", &v) == ESP_OK) {
+        if (nvs_get_i32(h, "xtal_ppb", &v) == ESP_OK && v >= -24000 && v <= 24000) {
             rx.xtal_ppb = (float)v;
             rx.xtal_known = true;
         }
@@ -123,15 +123,34 @@ static void poll_serial(void) {
             host_paused = false;
         } else if (!strcmp(line, "TH SCAN")) {
             host_paused = false;
+            pending_hunt_mhz = 0;
             pending_scan = true;
-        } else if (sscanf(line, "TH HUNT %f", &f) == 1) {
+        } else if (sscanf(line, "TH HUNT %f", &f) == 1 && isfinite(f) && f >= 100 && f <= 5997) {
             host_paused = false;
+            pending_scan = false;
             pending_hunt_mhz = f;
         } else {
             host_paused = true;
             stock_handler(line);
         }
     }
+}
+
+/* Keep the app from retuning between a host's FREQ and CAP20 commands,
+ * even during a scan. Restore the app's analogue settings on handoff. */
+static bool service_host(void) {
+    poll_serial();
+    if (!host_paused) return false;
+    ui_fill(0, 0, UI_W, 18, C_AMBER);
+    ui_text(4, 0, FONT_SMALL, C_BLACK, C_AMBER, 0, "HOST MODE (USB)  tap: resume");
+    while (host_paused) {
+        poll_serial();
+        if (next_event() == EV_TAP) host_paused = false;
+        vTaskDelay(pdMS_TO_TICKS(5));
+    }
+    th_radio_set_bandwidth(12);
+    th_radio_set_gain(rx.gain);
+    return true;
 }
 
 /* --- screens ------------------------------------------------------------- */
@@ -147,16 +166,17 @@ static void splash(void) {
     footer(" tap: next carrier   hold: rescan");
 }
 
+static int scan_found;
 static void scan_progress(const th_scan_progress_t *p, void *ctx) {
     (void)ctx;
-    poll_serial();
+    scan_found = p->found;
     static const char *last_phase;
     if (p->phase != last_phase) {
         ui_fill(0, 0, UI_W, UI_H - 18, C_BLACK);
         last_phase = p->phase;
     }
     ui_fill(0, 0, UI_W, 18, C_CYAN);
-    ui_text(4, 0, FONT_SMALL, C_BLACK, C_CYAN, 0, "SCAN  %s", p->phase);
+    ui_text(4, 0, FONT_SMALL, C_BLACK, C_CYAN, 0, "SCAN  %s  %d/%d", p->phase, p->step + 1, p->steps);
     ui_text(10, 34, FONT_MEDIUM, C_WHITE, C_BLACK, UI_W - 10, "%7.1f MHz", p->mhz);
     ui_text(10, 64, FONT_SMALL, C_DIM, C_BLACK, UI_W - 10, "%s  gain %d", th_band_name(p->mhz), rx.gain);
     if (!strcmp(p->phase, "verify"))
@@ -164,7 +184,7 @@ static void scan_progress(const th_scan_progress_t *p, void *ctx) {
     int w = p->steps ? (UI_W - 20) * (p->step + 1) / p->steps : 0;
     ui_fill(10, 110, w, 14, C_CYAN);
     ui_fill(10 + w, 110, UI_W - 20 - w, 14, C_BAR_BG);
-    footer(" hold: cancel");
+    footer(scan_found ? " tap: hunt now    hold: cancel" : " hold: cancel");
     static int last_step = -1;
     static const char *last_logged;
     if (p->step != last_step || p->phase != last_logged) {
@@ -177,15 +197,19 @@ static void scan_progress(const th_scan_progress_t *p, void *ctx) {
 
 static bool scan_cancel(void *ctx) {
     (void)ctx;
-    return next_event() == EV_HOLD || pending_hunt_mhz > 0;
+    service_host();
+    ev_t e = next_event();
+    return e == EV_HOLD || (scan_found && e == EV_TAP) || pending_scan || pending_hunt_mhz > 0;
 }
 
 static void do_scan(void) {
+    scan_found = 0;
     bool had_xtal = rx.xtal_known;
     logf_line("{\"event\":\"scan_start\"}");
     ncar = th_scan(&rx, carriers, scan_progress, scan_cancel, NULL);
     cur = 0;
     if (rx.xtal_known && !had_xtal) xtal_save();
+    if (pending_scan || pending_hunt_mhz > 0) return;
     for (int i = 0; i < ncar; i++)
         logf_line("{\"event\":\"carrier\",\"mhz\":%.1f,\"band\":\"%s\",\"pci\":%d,\"pcis\":%d,\"tdd\":%d,"
                   "\"level_db\":%.1f,\"snr_db\":%.1f,\"width_mhz\":%.1f}",
@@ -227,10 +251,13 @@ static void hunt_static(void) {
 static void hunt_draw(float level, int pci, float snr, int npci, bool tdd) {
     if (pci >= 0) ui_text(6, 38, FONT_BIG, C_WHITE, C_BLACK, 3 * ui_font_w(FONT_BIG), "%d", pci);
     else if (pci == -2) ui_text(6, 38, FONT_BIG, C_DIM, C_BLACK, 3 * ui_font_w(FONT_BIG), "---");
-    ui_text(6, 92, FONT_SMALL, C_DIM, C_BLACK, 112, npci > 1 ? "+%d more %s" : "%s", npci > 1 ? npci - 1 : 0,
-            tdd ? "TDD" : "");
+    if (npci > 1)
+        ui_text(6, 92, FONT_SMALL, C_DIM, C_BLACK, 112, "+%d more %s", npci - 1, tdd ? "TDD" : "");
+    else
+        ui_text(6, 92, FONT_SMALL, C_DIM, C_BLACK, 112, "%s", tdd ? "TDD" : "");
     ui_text(124, 36, FONT_MEDIUM, level_color(level), C_BLACK, 190, "%+.0f dB", level);
     if (snr > -50) ui_text(124, 76, FONT_MEDIUM, C_WHITE, C_BLACK, 90, "%.0f dB", snr);
+    else ui_text(124, 76, FONT_MEDIUM, C_DIM, C_BLACK, 90, "--");
     ui_text(220, 76, FONT_MEDIUM, C_CYAN, C_BLACK, 96, "%+.0f", peak_level);
     /* Meter: 0..60 dB over the noise floor, with a peak-hold tick. */
     int x0 = 6, w = UI_W - 12, y = 112, h = 14;
@@ -258,22 +285,15 @@ static void hunt(void) {
     hunt_static();
     th_carrier_t *c = &carriers[cur];
     float gain_ofs = 0, ema = NAN;
-    int last_pci = -2, pcis[8], npcis = 0;
+    int last_pci = c->pci >= 0 ? c->pci : -2, pcis[8], npcis = 0;
+    if (c->pci >= 0) pcis[npcis++] = c->pci;
     bool tdd = c->tdd;
-    float snr = -99;
-    int64_t last_cell = 0;
+    float snr = c->pci >= 0 ? c->snr_db : -99;
+    int64_t last_cell = esp_timer_get_time();
+    th_cell_t candidate = {.pci = -1};
+    int64_t candidate_time = 0;
     for (;;) {
-        poll_serial();
-        if (host_paused) {
-            ui_fill(0, 0, UI_W, 18, C_AMBER);
-            ui_text(4, 0, FONT_SMALL, C_BLACK, C_AMBER, 0, "HOST MODE (USB)  tap: resume");
-            while (host_paused) {
-                poll_serial();
-                if (next_event() == EV_TAP) host_paused = false;
-                vTaskDelay(pdMS_TO_TICKS(5));
-            }
-            hunt_static();
-        }
+        if (service_host()) hunt_static();
         if (pending_scan || pending_hunt_mhz > 0) return;
         ev_t e = next_event();
         if (e == EV_HOLD) { pending_scan = true; return; }
@@ -285,7 +305,7 @@ static void hunt(void) {
         th_level_t lv;
         th_cell_t cell;
         bool found;
-        if (!th_measure(c->mhz, &rx, 25e3f, &lv, &cell, &found)) continue;
+        if (!th_measure(c->mhz, &rx, 0, &lv, &cell, &found)) continue;
         float level = lv.power_db + gain_ofs - rx.floor_db;
 
         /* Auto-range: step the gain to keep the ADC out of clipping and away
@@ -298,9 +318,8 @@ static void hunt(void) {
             rx.gain = new_gain;
             th_radio_set_gain(rx.gain);
             th_level_t l2;
-            th_cell_t c2;
             bool f2;
-            if (th_measure(c->mhz, &rx, 0, &l2, &c2, &f2)) {
+            if (th_measure(c->mhz, &rx, 0, &l2, NULL, &f2)) {
                 gain_ofs = before - (l2.power_db - rx.floor_db);
                 level = before;
             }
@@ -308,16 +327,30 @@ static void hunt(void) {
         ema = isnan(ema) ? level : 0.7f * ema + 0.3f * level;
 
         int64_t now = esp_timer_get_time();
-        if (found && cell.pci >= 0 && cell.sss_quality > 0.5f) {
+        if (found) {
+            bool known = false;
+            for (int k = 0; k < npcis; k++) known |= pcis[k] == cell.pci;
+            if (!known) {
+                if (candidate.pci == cell.pci && candidate.tdd == cell.tdd && now - candidate_time < 15000000 &&
+                    fabsf(candidate.cfo_hz - cell.cfo_hz) <= 5500 &&
+                    (candidate.sss_quality >= 0.40f || cell.sss_quality >= 0.40f)) {
+                    if (npcis < 8) pcis[npcis++] = cell.pci;
+                    if (!rx.xtal_known) {
+                        rx.xtal_ppb = (candidate.cfo_hz + cell.cfo_hz) * 500.0f / c->mhz;
+                        rx.xtal_known = true;
+                    }
+                } else {
+                    candidate = cell;
+                    candidate_time = now;
+                    found = false;
+                }
+            }
+        }
+        if (found) {
             last_pci = cell.pci;
             snr = cell.snr_db;
             tdd = cell.tdd;
             last_cell = now;
-            bool seen = false;
-            for (int k = 0; k < npcis; k++) seen |= pcis[k] == cell.pci;
-            if (!seen && npcis < 8) pcis[npcis++] = cell.pci;
-            /* Track slow drift of the crystal with temperature. */
-            rx.xtal_ppb = 0.9f * rx.xtal_ppb + 0.1f * (cell.cfo_hz / c->mhz * 1e3f);
         } else if (now - last_cell > 8000000) {
             last_pci = -2;
             snr = -99;
@@ -349,7 +382,7 @@ void tower_hunter_run(void (*stock)(char *line)) {
     vTaskDelay(pdMS_TO_TICKS(1200));
     pending_scan = true;
     for (;;) {
-        poll_serial();
+        service_host();
         if (pending_hunt_mhz > 0) {
             carriers[0] = (th_carrier_t){.mhz = pending_hunt_mhz, .band = th_band_name(pending_hunt_mhz), .pci = -1};
             ncar = 1;
@@ -359,6 +392,7 @@ void tower_hunter_run(void (*stock)(char *line)) {
         if (pending_scan) {
             pending_scan = false;
             do_scan();
+            if (pending_scan || pending_hunt_mhz > 0) continue;
         }
         if (ncar) {
             hunt();
