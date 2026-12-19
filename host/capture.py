@@ -57,7 +57,7 @@ def main():
     a = p.parse_args()
     s = open_port(a.port)
     s.timeout = 3
-    lo = round(a.mhz)
+    lo = round(a.mhz) + 3  # keep the sync signals clear of the LO leak at DC
     print(command(s, f"FREQ {lo}"))
     print(command(s, "BANDWIDTH 12"))
     print(command(s, "GAIN HARDWARE" if a.gain == "HARDWARE" else f"GAIN MANUAL {a.gain}"))

@@ -11,6 +11,10 @@
 #define KEEP 80                 /* use bins -80..79: the central 10 MHz */
 #define PANO_CAPTURE 4096
 #define BURST 16380
+#define DC_GUARD 6               /* bins either side of the LO leak (375 kHz) */
+#define LO_OFFSET_MHZ 3          /* tune this far above a carrier so its sync
+                                  * signals stay clear of the LO leak */
+#define OCC_DB 3.0f              /* occupied: this far over the floor */
 
 typedef struct {
     int start, end;             /* MHz, downlink */
@@ -97,11 +101,21 @@ static bool spectrum(int lo_mhz, float *out_db, int *peak) {
     int32_t *re = fre, *im = fim;
     memset(acc, 0, sizeof(float) * NFFT);
     int pk = 0;
+    /* Remove the LO leak's DC offset before windowing so its skirt stays narrow. */
+    int32_t mi = 0, mq = 0;
+    for (int i = 0; i < PANO_CAPTURE; i++) {
+        mi += sx10(raw[i]);
+        mq += sx10(raw[i] >> 10);
+    }
+    mi /= PANO_CAPTURE;
+    mq /= PANO_CAPTURE;
     for (int s = 0; s + NFFT <= PANO_CAPTURE; s += NFFT) {
         for (int i = 0; i < NFFT; i++) {
             int a = sx10(raw[s + i]), b = sx10(raw[s + i] >> 10);
             if (abs(a) > pk) pk = abs(a);
             if (abs(b) > pk) pk = abs(b);
+            a -= mi;
+            b -= mq;
             re[i] = (a * hann[i]) >> 6;  /* 511 * 32767 >> 6: fits with headroom */
             im[i] = (b * hann[i]) >> 6;
         }
@@ -109,9 +123,13 @@ static bool spectrum(int lo_mhz, float *out_db, int *peak) {
         for (int i = 0; i < NFFT; i++) acc[i] += (float)re[i] * re[i] + (float)im[i] * im[i];
     }
     for (int b = -KEEP; b < KEEP; b++) out_db[b + KEEP] = 10 * log10f(acc[(b + NFFT) % NFFT] + 1.0f);
-    /* The LO leaks in at DC: patch bins -1..1 from their neighbours. */
-    float dc = (out_db[KEEP - 3] + out_db[KEEP - 2] + out_db[KEEP + 2] + out_db[KEEP + 3]) / 4;
-    out_db[KEEP - 1] = out_db[KEEP] = out_db[KEEP + 1] = dc;
+    /* The LO leaks in at DC with a skirt a few hundred kHz wide, which the
+     * first on-air test read as a row of narrow "carriers". Bridge bins
+     * -DC_GUARD..DC_GUARD with a straight line between their neighbours. */
+    float l = (out_db[KEEP - DC_GUARD - 2] + out_db[KEEP - DC_GUARD - 1]) / 2;
+    float r = (out_db[KEEP + DC_GUARD + 1] + out_db[KEEP + DC_GUARD + 2]) / 2;
+    for (int b = -DC_GUARD; b <= DC_GUARD; b++)
+        out_db[KEEP + b] = l + (r - l) * (b + DC_GUARD + 1) / (2 * DC_GUARD + 2);
     *peak = pk;
     return true;
 }
@@ -120,7 +138,7 @@ static bool spectrum(int lo_mhz, float *out_db, int *peak) {
 bool th_measure(float mhz, th_rx_state_t *rx, float cfo_span, th_level_t *level, th_cell_t *cell, bool *found) {
     if (!fft_ready) fft_init();
     th_cs16 *y = ybuf;
-    int lo = (int)lroundf(mhz);
+    int lo = (int)lroundf(mhz) + LO_OFFSET_MHZ;
     uint32_t *raw;
     *found = false;
     if (!th_radio_capture((unsigned)lo, BURST, &raw)) return false;
@@ -186,7 +204,7 @@ int th_scan(th_rx_state_t *rx, th_carrier_t *carriers, th_scan_cb progress, th_c
     qsort(sorted, total, sizeof(int16_t), cmp_i16);
     float floor = sorted[total / 20] / 10.0f;
 
-    /* Occupied runs, 5-bin smoothed, more than 6 dB over the floor. */
+    /* Occupied runs, 5-bin smoothed, more than OCC_DB over the floor. */
     guess_t guess[24];
     int ng = 0;
     int quiet_idx = 0;
@@ -204,7 +222,7 @@ int th_scan(th_rx_state_t *rx, th_carrier_t *carriers, th_scan_cb progress, th_c
                 quiet_db = s;
                 quiet_idx = i;
             }
-            bool occ = i < band_off[b + 1] && s > floor + 6;
+            bool occ = i < band_off[b + 1] && s > floor + OCC_DB;
             if (occ) {
                 if (run0 < 0) run0 = i;
                 gap = 0;
