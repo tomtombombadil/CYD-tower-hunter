@@ -1,0 +1,46 @@
+/* Band sweep: find LTE carriers in a spectrum panorama, then confirm each one
+ * by decoding its sync signals. */
+#pragma once
+#include <stdbool.h>
+
+#include "th_dsp.h"
+
+#define TH_MAX_CARRIERS 12
+
+typedef struct {
+    float mhz;          /* carrier centre (corrected to the 100 kHz raster) */
+    float width_mhz;    /* occupied width seen in the panorama */
+    const char *band;
+    int pci;            /* strongest PCI heard, -1 if only the PSS */
+    int pcis_seen;      /* distinct PCIs heard on this carrier */
+    bool tdd;
+    float level_db;     /* dB above the noise floor, at scan time */
+    float snr_db;
+} th_carrier_t;
+
+typedef struct {
+    float mhz;          /* current LO, for the progress display */
+    int step, steps;
+    int found;
+    const char *phase;  /* "sweep" or "verify" */
+} th_scan_progress_t;
+
+typedef void (*th_scan_cb)(const th_scan_progress_t *p, void *ctx);
+typedef bool (*th_cancel_cb)(void *ctx);
+
+typedef struct {
+    int gain;           /* manual gain index used for the scan */
+    float floor_db;     /* decimated-band noise power at that gain */
+    float xtal_ppb;     /* crystal error learned from the first cell */
+    bool xtal_known;
+} th_rx_state_t;
+
+/* One burst on `mhz` (carrier centre, any 100 kHz step): capture, decimate,
+ * detect. Returns false if the capture failed. *found tells whether a cell
+ * was decoded into *cell. */
+bool th_measure(float mhz, th_rx_state_t *rx, float cfo_span, th_level_t *level, th_cell_t *cell, bool *found);
+
+/* Sweep the bands, fill carriers (strongest first), return how many. */
+int th_scan(th_rx_state_t *rx, th_carrier_t *carriers, th_scan_cb progress, th_cancel_cb cancel, void *ctx);
+
+const char *th_band_name(float mhz);
