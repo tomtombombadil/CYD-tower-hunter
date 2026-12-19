@@ -77,7 +77,12 @@ static void logf_line(const char *fmt, ...) {
     if (n < 0) return;
     if (n > (int)sizeof(s) - 2) n = sizeof(s) - 2;
     s[n++] = '\n';
-    burst_serial_try_send(s, n);
+    /* The USB FIFO takes 64 bytes at a time: keep feeding it for a few ms so
+     * lines arrive whole when a host is reading, and give up fast if not. */
+    int64_t deadline = esp_timer_get_time() + 20000;
+    size_t done = 0;
+    while (done < (size_t)n && esp_timer_get_time() < deadline)
+        done += burst_serial_try_send(s + done, n - done);
 }
 
 /* --- state --------------------------------------------------------------- */
@@ -160,6 +165,14 @@ static void scan_progress(const th_scan_progress_t *p, void *ctx) {
     ui_fill(10, 110, w, 14, C_CYAN);
     ui_fill(10 + w, 110, UI_W - 20 - w, 14, C_BAR_BG);
     footer(" hold: cancel");
+    static int last_step = -1;
+    static const char *last_logged;
+    if (p->step != last_step || p->phase != last_logged) {
+        last_step = p->step;
+        last_logged = p->phase;
+        logf_line("{\"event\":\"progress\",\"phase\":\"%s\",\"step\":%d,\"steps\":%d,\"mhz\":%.1f,\"gain\":%d,\"found\":%d}",
+                  p->phase, p->step, p->steps, p->mhz, rx.gain, p->found);
+    }
 }
 
 static bool scan_cancel(void *ctx) {
