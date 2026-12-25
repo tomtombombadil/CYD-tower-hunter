@@ -161,8 +161,41 @@ void lcd_init(void) {
  * holds its interrupts off for longer than the picture can wait. */
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_rgb.h"
+#include "esp_timer.h"
+#include "freertos/semphr.h"
 
 static esp_lcd_panel_handle_t panel;
+
+/* The panel's sixteen data lines run next to the antenna and drown weak
+ * signals. After each frame they rest for two milliseconds (the blanking
+ * below); a 1 ms capture fits in there if it starts promptly. */
+static SemaphoreHandle_t frame_end;
+static volatile int64_t frame_end_us;
+static bool quiet = true;
+
+static bool on_vsync(esp_lcd_panel_handle_t p, const esp_lcd_rgb_panel_event_data_t *e, void *ctx) {
+    (void)p; (void)e; (void)ctx;
+    BaseType_t woken = pdFALSE;
+    frame_end_us = esp_timer_get_time();
+    xSemaphoreGiveFromISR(frame_end, &woken);
+    return woken == pdTRUE;
+}
+
+void hw_quiet(bool on) { quiet = on; }
+
+/* aim_us >= 0: also wait for a frame that ends near that phase of 5 ms, close
+ * enough for the sync signals to fall inside the capture. */
+void cyd_wait_quiet(int aim_us) {
+    if (!quiet || !frame_end) return;
+    for (int tries = 0; tries < 12; tries++) {
+        xSemaphoreTake(frame_end, 0);
+        if (!xSemaphoreTake(frame_end, pdMS_TO_TICKS(100))) return;
+        int64_t now = esp_timer_get_time();
+        if (now - frame_end_us >= 400) continue;    /* woken too late */
+        int off = aim_us < 0 ? 0 : (int)((now - aim_us + 10002500) % 5000) - 2500;
+        if (off > -350 && off < 350) return;
+    }
+}
 
 void hw_draw(int x, int y, int w, int h) {
     /* Copies hw_buf into the frame buffer before it returns. */
@@ -183,7 +216,7 @@ static void panel_task(void *arg) {
         .timings = {.pclk_hz = 13 * 1000 * 1000,
                     .h_res = UI_W, .v_res = UI_H,
                     .hsync_pulse_width = 4, .hsync_back_porch = 8, .hsync_front_porch = 4,
-                    .vsync_pulse_width = 4, .vsync_back_porch = 8, .vsync_front_porch = 4,
+                    .vsync_pulse_width = 4, .vsync_back_porch = 30, .vsync_front_porch = 10,
                     .flags = {.hsync_idle_low = 1, .vsync_idle_low = 1, .pclk_active_neg = 1}},
         .data_width = 16,
         .in_color_format = LCD_COLOR_FMT_RGB565,
@@ -197,6 +230,8 @@ static void panel_task(void *arg) {
         .flags = {.fb_in_psram = 1},
     };
     ESP_ERROR_CHECK(esp_lcd_new_rgb_panel(&cfg, &panel));
+    esp_lcd_rgb_panel_event_callbacks_t events = {.on_vsync = on_vsync};
+    ESP_ERROR_CHECK(esp_lcd_rgb_panel_register_event_callbacks(panel, &events, NULL));
     ESP_ERROR_CHECK(esp_lcd_panel_reset(panel));
     ESP_ERROR_CHECK(esp_lcd_panel_init(panel));
     xTaskNotifyGive((TaskHandle_t)arg);
@@ -206,6 +241,8 @@ static void panel_task(void *arg) {
 void lcd_init(void) {
     hw_buf = heap_caps_malloc(HW_BUF_PX * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
     if (!hw_buf) abort();
+    frame_end = xSemaphoreCreateBinary();
+    if (!frame_end) abort();
     if (xTaskCreatePinnedToCore(panel_task, "panel", 4096, xTaskGetCurrentTaskHandle(), 5, NULL, 1) != pdPASS) abort();
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 }

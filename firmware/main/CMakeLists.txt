@@ -90,7 +90,7 @@ if(CYD_BOARD)
     file(STRINGS "${PROJECT_DIR}/../VERSION" cyd_version LIMIT_COUNT 1)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE TH_CYD=1 "CYD_BOARD_${CYD_BOARD}=1" "CYD_VERSION=\"${cyd_version}\"")
     if(CYD_BOARD STREQUAL "50_RGB_S3")
-        target_compile_definitions(${COMPONENT_LIB} PRIVATE CYD_UART_ONLY=1)
+        target_compile_definitions(${COMPONENT_LIB} PRIVATE CYD_UART_ONLY=1 CYD_RGB_PANEL=1)
     endif()
 endif()
 

@@ -166,6 +166,9 @@ bool th_measure(float mhz, th_rx_state_t *rx, float cfo_span, th_level_t *level,
                  && cell->pci >= 0 && cell->metric >= 0.19f && cell->sss_quality >= 0.32f
                  && fabsf(cell->cfo_hz - cfo_center) <= (rx->xtal_known ? 8500 : 45000)
                  && (mhz >= 2496 || !cell->tdd);
+#ifdef TH_CYD
+        cell->time_us = th_radio_time() + cell->pos / 2;    /* 2 MS/s */
+#endif
     }
     return true;
 }
@@ -207,15 +210,16 @@ bool th_measure_wide(float mhz, th_rx_state_t *rx, th_level_t *level, th_cell_t 
     return th_measure(mhz, &open, 0, level, cell, found);
 }
 
-/* Where to hear nothing but the receiver's own noise, for each band: gaps in
- * the US allocations (space and telemetry links), on the band's side of the
- * 2210 MHz change of local oscillator. */
-static const int16_t quiet[NBANDS][4] = {
-    {2060, 2075, 2090, 2203},   /* B4/66 */
-    {2030, 2045, 2060, 2075},   /* B2/25 */
-    {2225, 2245, 2265, 2375},   /* B30 */
-    {2245, 2265, 2375, 2385},   /* B41 */
+/* Where to hear nothing but the receiver's own noise: gaps in the US
+ * allocations. The front end's gain changes over the range (it falls towards
+ * 1900 MHz, and steps at 2210 where the local oscillator's divider changes),
+ * so the noise at a carrier is read off between the points either side. */
+static const int16_t quiet[TH_QUIET][3] = {
+    {1913, 1917, 1922}, {1997, 2005, 2015}, {2035, 2060, 2085}, {2203, 2205, 2206},
+    {2225, 2245, 2265}, {2372, 2380, 2388}, {2695, 2700, 2705},
 };
+#define QUIET_AWS 2     /* the point the gain is chosen at */
+#define QUIET_SPLIT 4   /* the first point above 2210 MHz */
 bool th_scan_swept;
 
 /* The lowest of several readings, so a burst in some of them doesn't count. */
@@ -238,7 +242,7 @@ static void choose_gain(th_rx_state_t *rx) {
     for (int round = 0; round < 8; round++) {
         th_radio_set_gain(rx->gain);
         float noise = 1e9f;
-        for (int i = 0; i < 4; i++) noise = quietest(rx, quiet[0][i], noise);
+        for (int i = 0; i < 3; i++) noise = quietest(rx, quiet[QUIET_AWS][i], noise);
         if (noise > 1e8f) return;       /* no captures at all */
         float off = NOISE_DB - noise;
         if (fabsf(off) <= 1.5f) return;
@@ -249,25 +253,40 @@ static void choose_gain(th_rx_state_t *rx) {
     }
 }
 
-static void measure_floors(th_rx_state_t *rx, float spot) {
+static void measure_floors(th_rx_state_t *rx) {
     th_radio_set_gain(rx->gain);
-    for (int b = 0; b < NBANDS; b++) {
+    for (int q = 0; q < TH_QUIET; q++) {
         float noise = 1e9f;
-        for (int i = 0; i < 4; i++) noise = quietest(rx, quiet[b][i], noise);
-        if (spot >= bands[b].start && spot <= bands[b].end) noise = quietest(rx, spot, noise);
-        rx->floors[b] = noise < 1e8f ? noise : 0;
+        for (int i = 0; i < 3; i++) noise = quietest(rx, quiet[q][i], noise);
+        rx->floors[q] = noise < 1e8f ? noise : 0;
     }
-    rx->floor_db = rx->floors[0];
+    rx->floor_db = rx->floors[QUIET_AWS];
 }
 
 float th_floor(const th_rx_state_t *rx, float mhz) {
-    int best = 0;
-    float gap = 1e9f;
-    for (int b = 0; b < NBANDS; b++) {
-        float d = mhz < bands[b].start ? bands[b].start - mhz : mhz > bands[b].end ? mhz - bands[b].end : 0;
-        if (d < gap) { gap = d; best = b; }
-    }
-    return rx->floors[best];
+    int lo = mhz < 2210 ? 0 : QUIET_SPLIT, hi = mhz < 2210 ? QUIET_SPLIT - 1 : TH_QUIET - 1;
+    while (lo < hi && mhz > quiet[lo + 1][1]) lo++;
+    if (lo == hi || mhz <= quiet[lo][1]) return rx->floors[lo];
+    float at = (mhz - quiet[lo][1]) / (quiet[lo + 1][1] - quiet[lo][1]);
+    return rx->floors[lo] + at * (rx->floors[lo + 1] - rx->floors[lo]);
+}
+
+void th_aim_at(const th_cell_t *cell) {
+    /* The PSS in the middle; the SSS it needs comes up to 0.22 ms before it. */
+    th_radio_aim((int)((cell->time_us - 520 + 5000) % 5000), true);
+}
+
+/* Two sightings of one cell: the same ID and frequency, and sync signals a
+ * whole number of 5 ms periods apart. The last is what a chance match among
+ * 504 IDs can't fake. Both clocks count: ours runs off by the crystal's error,
+ * which is also what shifts the cell's frequency. */
+bool th_same_cell(const th_cell_t *a, const th_cell_t *b, float mhz) {
+    if (a->pci != b->pci || a->tdd != b->tdd || fabsf(a->cfo_hz - b->cfo_hz) > 5500) return false;
+    if (a->sss_quality < 0.40f && b->sss_quality < 0.40f) return false;
+    double apart = (double)(b->time_us - a->time_us) * (1 + (a->cfo_hz + b->cfo_hz) / 2 / (mhz * 1e6));
+    double off = fabs(remainder(apart, a->subframe == b->subframe ? 10000 : 5000));
+    if (a->subframe != b->subframe && fabs(remainder(apart, 10000)) < 2500) return false;
+    return off < 12 + fabs(apart) * 3e-6;
 }
 
 static th_carrier_t known[TH_MAX_CARRIERS];
@@ -282,8 +301,8 @@ void th_scan_known(const th_carrier_t *list, int count) {
  * scan; until then every other snapshot searches the full range, because the
  * saved value may be from a colder board, or wrong. */
 static int confirm(th_rx_state_t *rx, th_carrier_t *car, int tries, bool fresh, th_cancel_cb cancel, void *ctx) {
-    struct { int pci; float cfo, quality; bool tdd; } seen[8];
-    int nseen = 0, powers = 0, gain = rx->gain;
+    th_cell_t seen[12];
+    int nseen = 0, since = 0, powers = 0, gain = rx->gain;
     float power = 0;
     int result = 0;
     for (int burst = 0; burst < (nseen ? tries + 28 : tries) && !result; burst++) {
@@ -291,6 +310,10 @@ static int confirm(th_rx_state_t *rx, th_carrier_t *car, int tries, bool fresh, 
         th_level_t lv;
         th_cell_t cell;
         bool found, wide = !fresh && (burst & 1);
+        /* Step through the 5 ms so that every seven snapshots catch the sync
+         * signals once; after a sighting, mostly listen where the next is due. */
+        if (nseen && (since++ & 4) == 0) th_aim_at(&seen[(nseen - 1) % 12]);
+        else th_radio_aim(burst * 800 % 5000, false);
         if (!(wide ? th_measure_wide(car->mhz, rx, &lv, &cell, &found)
                    : th_measure(car->mhz, rx, 0, &lv, &cell, &found))) continue;
         if (gain == rx->gain && powers < 3) {   /* levels: at the floor's gain only */
@@ -303,24 +326,21 @@ static int confirm(th_rx_state_t *rx, th_carrier_t *car, int tries, bool fresh, 
             if (want != gain && want >= 0 && want <= th_radio_gain_max()) th_radio_set_gain(gain = want);
         }
         if (!found) continue;
-        for (int k = 0; k < nseen; k++) {
-            if (seen[k].pci != cell.pci || seen[k].tdd != cell.tdd || fabsf(seen[k].cfo - cell.cfo_hz) > 5500 ||
-                (seen[k].quality < 0.40f && cell.sss_quality < 0.40f)) continue;
+        int same = 0;               /* four of one ID will do without the timing */
+        for (int k = 0; k < nseen && k < 12; k++) same += seen[k].pci == cell.pci;
+        for (int k = 0; k < nseen && k < 12; k++) {
+            if (!th_same_cell(&seen[k], &cell, car->mhz) && !(same >= 3 && seen[k].pci == cell.pci)) continue;
             car->pci = cell.pci;
             car->pcis_seen = 1;
             car->tdd = cell.tdd;
             car->snr_db = cell.snr_db;
-            rx->xtal_ppb = (cell.cfo_hz + seen[k].cfo) * 500.0f / car->mhz;
+            rx->xtal_ppb = (cell.cfo_hz + seen[k].cfo_hz) * 500.0f / car->mhz;
             rx->xtal_known = true;
             result = 1;
             break;
         }
-        if (nseen < 8) {
-            seen[nseen].pci = cell.pci;
-            seen[nseen].cfo = cell.cfo_hz;
-            seen[nseen].quality = cell.sss_quality;
-            seen[nseen++].tdd = cell.tdd;
-        }
+        seen[nseen++ % 12] = cell;
+        since = 0;
     }
     if (gain != rx->gain) th_radio_set_gain(rx->gain);
     car->level_db = (powers ? power / powers : 0) - th_floor(rx, car->mhz);
@@ -527,7 +547,8 @@ int th_scan(th_rx_state_t *rx, th_carrier_t *carriers, th_scan_cb progress, th_c
         if (quiet_idx >= band_off[b] && quiet_idx < band_off[b + 1])
             quiet_mhz = bands[b].start + (quiet_idx - band_off[b]) / (float)BINS_PER_MHZ;
 #ifdef TH_CYD
-    measure_floors(rx, quiet_mhz);
+    (void)quiet_mhz;
+    measure_floors(rx);
     th_scan_swept = true;
 #else
     if (!ng || !quiet_mhz) return 0;

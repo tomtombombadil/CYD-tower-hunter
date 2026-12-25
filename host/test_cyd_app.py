@@ -32,10 +32,18 @@ class Radio:
         self.rng = np.random.default_rng(7)
         self.flip = flip
         self.scale = 1.0
+        self.now = lambda: 0.0
+        self.false_ids = []
         self.gain = lambda: 69      # the index the app chose; 1 dB a step here
         self.front_end = 0.0        # dB this board's receiver is hotter or colder
         self.splatter = None        # (from MHz, to MHz, chance, dB): Wi-Fi bursts
         self.frames = {p: resample_poly(synth.lte_frame(p, np.random.default_rng(p)), 25, 24) for _, p, _ in CELLS}
+
+    def phase(self, pci, size):
+        """Cells send their frames on time; the board's clock is off by CFO_PPM."""
+        if self.false_ids:              # nothing real: any ID at any time
+            return int(self.rng.integers(size))
+        return int(round((self.now() * (1 + CFO_PPM * 1e-6) * 16e6 + pci * 12345) % size))
 
     def fill(self, lo, n, dest):
         r = self.rng
@@ -47,8 +55,8 @@ class Radio:
             df = mhz * (1 + CFO_PPM * 1e-6) - lo
             if abs(df) > 12.5:
                 continue
-            f = self.frames[pci]
-            s = np.fft.fft(f.take(np.arange(n) + r.integers(len(f)), mode="wrap"))
+            f = self.frames[pci] if not self.false_ids else self.false_ids[r.integers(len(self.false_ids))]
+            s = np.fft.fft(f.take(np.arange(n) + self.phase(pci, len(f)), mode="wrap"))
             s[np.abs(np.fft.fftfreq(n) * 16 + df) >= 8] = 0
             x = x + self.scale * amp * np.fft.ifft(s) * np.exp(2j * np.pi * df * t)
         x = x * 10 ** ((self.gain() - 69 + self.front_end) / 20) + 25       # LO leak
@@ -68,6 +76,7 @@ class Board:
         self.lib = ct.CDLL(str(so))
         self.radio = Radio(flip)
         self.radio.gain = lambda: ct.c_int.in_dll(self.lib, "sim_gain").value
+        self.radio.now = self.now
         self.build, self.shots, self.log, self.n = build, shots, [], 0
         self.w = ct.c_int.in_dll(self.lib, "sim_w").value
         self.h = ct.c_int.in_dll(self.lib, "sim_h").value
@@ -339,6 +348,15 @@ def test_levels():
         print(f"  {name}: levels", sorted(round(x) for _, x in got[:4]))
 
 
+def test_false_cells():
+    """An ID must come back in step with its 5 ms period, not just come back."""
+    b = Board("28_ST7789", None)
+    b.radio.false_ids = [resample_poly(synth.lte_frame(p, np.random.default_rng(p)), 25, 24) for p in range(20, 480, 40)]
+    got = rescans(b, 5)
+    print("  random IDs at random times:", got)
+    assert sum(got) <= 3, got           # of 20
+
+
 def test_calibration_kept():
     b = Board("28_ST7789", None)
     m = 24
@@ -382,6 +400,7 @@ def main():
         print("  ok")
     print("levels")
     test_levels()
+    test_false_cells()
     test_calibration_kept()
     print("calibration kept ok")
     print("rescans")

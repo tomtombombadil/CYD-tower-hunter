@@ -47,6 +47,16 @@ void hw_panel_opts(const hw_panel_opts_t *opts); /* apply at run time */
 void hw_draw(int x, int y, int w, int h);        /* sends w*h pixels of hw_buf */
 bool hw_event(hw_event_t *ev);                   /* false when none waiting */
 
+/* The 5.0" display drowns weak signals while it is being sent. Captures wait
+ * for the gap between frames unless this is turned off (to measure it). */
+#if defined(CYD_BOARD_50_RGB_S3)
+#define HW_QUIET 1
+void hw_quiet(bool on);
+#else
+#define HW_QUIET 0
+static inline void hw_quiet(bool on) { (void)on; }
+#endif
+
 int64_t hw_us(void);
 void hw_sleep_ms(int ms);
 unsigned hw_free_heap(void);

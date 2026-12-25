@@ -6,6 +6,7 @@
 #include "th_dsp.h"
 
 #define TH_MAX_CARRIERS 12
+#define TH_QUIET 7          /* places where the noise is measured */
 
 typedef struct {
     float mhz;          /* carrier centre (corrected to the 100 kHz raster) */
@@ -34,7 +35,7 @@ typedef struct {
     float xtal_ppb;     /* crystal error learned from the first cell */
     bool xtal_known;
 #ifdef TH_CYD
-    float floors[4];    /* noise power in each band, at that gain */
+    float floors[TH_QUIET]; /* noise power at each quiet place, at that gain */
 #endif
 } th_rx_state_t;
 
@@ -48,6 +49,9 @@ bool th_measure(float mhz, th_rx_state_t *rx, float cfo_span, th_level_t *level,
 /* Carriers to check first, and longest: the last scan's. */
 void th_scan_known(const th_carrier_t *list, int count);
 float th_floor(const th_rx_state_t *rx, float mhz); /* the noise near mhz */
+/* Aim the next capture at a cell seen before. */
+void th_aim_at(const th_cell_t *cell);
+bool th_same_cell(const th_cell_t *a, const th_cell_t *b, float mhz);
 extern bool th_scan_swept;  /* the last scan got past the sweep: rx is new */
 extern unsigned th_captures, th_capture_errors; /* since the last scan began */
 /* th_measure with the full crystal search, whatever is known already. */

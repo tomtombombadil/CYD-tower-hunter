@@ -96,6 +96,8 @@ static void prepare_rx(void) {
 
 /* Clock selectors: 0=16 MS/s, 1=80 MS/s, 2=40 MS/s. Hardware sampling,
  * not software decimation. Rates inferred from capture-duration slopes. */
+static int64_t capture_start;
+static int aim_us = -1; /* start when time % 5000 is this; one-shot */
 static bool acquire_iq(unsigned n, unsigned source, unsigned clock, unsigned *capture_us) {
     if (n < 256 || n > MAX_SAMPLES || source > 3 || clock > 2) {
         reply("ERR args\n");
@@ -104,6 +106,10 @@ static bool acquire_iq(unsigned n, unsigned source, unsigned clock, unsigned *ca
     if (rx_recalibration_stale()) prepare_rx();
     REG_WRITE(DUMP_CTRL, 0);
     for (unsigned j = 0; j < CAPACITY; j++) samples[j] = SENTINEL;
+    if (aim_us >= 0) {
+        while ((unsigned)(esp_timer_get_time() - aim_us + 10000000) % 5000 > 40) {}
+        aim_us = -1;
+    }
     filter_apply();
     /* RX clock forcing alone does not keep the ADC on. PHY gating otherwise
      * inserts short runs of the inactive converter's fixed I/Q value. */
@@ -118,6 +124,7 @@ static bool acquire_iq(unsigned n, unsigned source, unsigned clock, unsigned *ca
     uint32_t ctrl = n | (source << 20) | ((clock == 0) << 16) | ((clock == 2) << 15);
     REG_WRITE(DUMP_CTRL, ctrl | BIT(31));
     int64_t start = esp_timer_get_time();
+    capture_start = start;
     REG_SET_BIT(DUMP_CTRL, BIT(19));
     REG_CLR_BIT(DUMP_CTRL, BIT(19));
     while (!(REG_READ(DUMP_CTRL) & BIT(18)) && esp_timer_get_time() - start < 20000) {}
@@ -276,6 +283,13 @@ void th_radio_set_gain(int index) {
 }
 int th_radio_gain_max(void) {
     return (int)gain_max;
+}
+void th_radio_aim(int phase_us, bool must) {
+    (void)must;
+    aim_us = phase_us;
+}
+int64_t th_radio_time(void) {
+    return capture_start;
 }
 void th_radio_set_bandwidth(unsigned mhz) {
     rx_filter = rx_bandwidth_dcap(mhz);

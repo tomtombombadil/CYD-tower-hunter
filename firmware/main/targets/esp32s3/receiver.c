@@ -159,6 +159,11 @@ static unsigned probe_source, probe_clock, probe_adc = 4;
 extern void rom_dac_rate_set(unsigned);
 static bool probe_capture;
 #endif
+static int64_t capture_start;
+static int aim_us = -1; /* start when time % 5000 is this; one-shot */
+#ifdef CYD_RGB_PANEL
+extern void cyd_wait_quiet(int aim_us); /* tower/cyd/cyd_lcd.c */
+#endif
 static bool acquire_iq(unsigned n, unsigned divider, unsigned *capture_us) {
     if (divider != 0 && divider != 1 && divider != 6) {
         reply("ERR rate\n");
@@ -178,7 +183,15 @@ static bool acquire_iq(unsigned n, unsigned divider, unsigned *capture_us) {
     if (probe_adc < 4) rom_chip_i2c_writeReg(0x66, 0, 4, (adc_saved & ~12u) | (probe_adc << 2));
 #endif
     uint32_t owner = REG_READ(SRAM_OWNER_REG);
+#ifdef CYD_RGB_PANEL
+    cyd_wait_quiet(aim_us);     /* listen while the display's bus rests */
+#else
+    if (aim_us >= 0)
+        while ((unsigned)(esp_timer_get_time() - aim_us + 10000000) % 5000 > 40) {}
+#endif
+    aim_us = -1;
     int64_t start = esp_timer_get_time();
+    capture_start = start;
     REG_WRITE(0x60033d5c, 0);
     REG_WRITE(0x60033d90, rx_pack | ((rx_pack + 1) << 6) | ((rx_pack + 2) << 12) | ((rx_pack + 3) << 18) |
                               (rx_agc << 24));
@@ -552,6 +565,17 @@ void th_radio_set_gain(int index) {
 }
 int th_radio_gain_max(void) {
     return (int)gain_max();
+}
+void th_radio_aim(int phase_us, bool must) {
+#ifdef CYD_RGB_PANEL
+    if (!must) phase_us = -1;   /* the frames wander through the 5 ms anyway */
+#else
+    (void)must;
+#endif
+    aim_us = phase_us;
+}
+int64_t th_radio_time(void) {
+    return capture_start;
 }
 void th_radio_set_bandwidth(unsigned mhz) {
     rx_filter = rx_bandwidth_dcap(mhz);

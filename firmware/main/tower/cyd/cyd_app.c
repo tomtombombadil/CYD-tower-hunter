@@ -38,6 +38,7 @@ static const char *const tab_name[NSCREENS] = {"HUNT", "LIST", "BANDS", "SCAN", 
 /* --- state --------------------------------------------------------------- */
 static th_rx_state_t rx;
 static int scan_gain;           /* the gain rx.floor_db was measured at */
+static float screen_noise;      /* dB the display would add, measured each scan */
 static int start_gain;          /* where every scan starts looking for its gain */
 static th_carrier_t carriers[TH_MAX_CARRIERS];
 static int ncar, cur;
@@ -421,6 +422,18 @@ static void do_scan(void) {
     int n = th_scan(&rx, fresh, scan_progress, scan_cancel, NULL);
     if (n && (!before.xtal_known || fabsf(rx.xtal_ppb - before.xtal_ppb) > 200)) xtal_save();
     if (th_scan_swept) {
+        if (HW_QUIET) {         /* the same quiet spot, with and without the display */
+            float power[2] = {0, 0};
+            th_radio_set_gain(rx.gain);
+            for (int k = 0; k < 16; k++) {
+                th_level_t lv;
+                bool f;
+                hw_quiet(k & 1);
+                if (th_measure(2060, &rx, 0, &lv, NULL, &f)) power[k & 1] += lv.power_db / 8;
+            }
+            hw_quiet(true);
+            screen_noise = power[0] - power[1];
+        }
         scan_gain = rx.gain;    /* the sweep finished: levels use its floor */
         memcpy(carriers, fresh, sizeof(carriers));
         ncar = n;
@@ -434,9 +447,9 @@ static void do_scan(void) {
                   carriers[i].mhz, carriers[i].band, carriers[i].pci, carriers[i].pcis_seen, carriers[i].tdd,
                   carriers[i].level_db, carriers[i].snr_db, carriers[i].width_mhz);
     logf_line("{\"event\":\"scan_done\",\"carriers\":%d,\"xtal_ppb\":%.0f,\"gain\":%d,\"floor_db\":%.1f,"
-              "\"floors\":[%.1f,%.1f,%.1f,%.1f],"
+              "\"floors\":[%.1f,%.1f,%.1f,%.1f],\"screen_db\":%.1f,"
               "\"captures\":%u,\"errors\":%u}", ncar, rx.xtal_ppb, rx.gain, rx.floor_db,
-              rx.floors[0], rx.floors[1], rx.floors[2], rx.floors[3], th_captures, th_capture_errors);
+              th_floor(&rx, 1960), th_floor(&rx, 2140), th_floor(&rx, 2355), th_floor(&rx, 2600), screen_noise, th_captures, th_capture_errors);
     if (!leave) screen = scan_hunt_now || ncar == 1 ? SCR_HUNT : SCR_LIST;
 }
 
@@ -522,9 +535,10 @@ static void hunt(void) {
     bool tdd = c->tdd;
     float snr = c->pci >= 0 ? c->snr_db : -99;
     int64_t last_cell = hw_us(), column = hw_us();
-    th_cell_t candidate = {.pci = -1};
-    int64_t candidate_time = 0;
-    unsigned turn = 0;
+    th_cell_t candidate[6];     /* new IDs, each waiting for a second sighting */
+    for (int k = 0; k < 6; k++) candidate[k].pci = -1;
+    th_cell_t heard = {.pci = -1};
+    unsigned turn = 0, ncandidate = 0;
     while (!leave) {
         if (service_host()) hunt_static();
         if (leave) return;
@@ -543,7 +557,13 @@ static void hunt(void) {
         th_cell_t cell;
         bool found;
         /* No ID for a while: the crystal may have drifted, so look wider. */
-        bool wide = hw_us() - last_cell > 5000000 && (++turn & 1);
+        turn++;
+        bool wide = hw_us() - last_cell > 5000000 && (turn & 1);
+        /* Listen when the cell's next sync signals are due; every third time,
+         * look through the rest of the 5 ms for other cells. Behind the 5.0"
+         * display that costs several frames, so do it less often. */
+        if (heard.pci >= 0 && (HW_QUIET ? turn % 4 == 0 : turn % 3 != 0)) th_aim_at(&heard);
+        else th_radio_aim((int)(turn * 800 % 5000), false);
         if (!(wide ? th_measure_wide(c->mhz, &rx, &lv, &cell, &found) : th_measure(c->mhz, &rx, 0, &lv, &cell, &found)))
             continue;
         float level = lv.power_db + gain_ofs - noise;
@@ -572,13 +592,15 @@ static void hunt(void) {
             bool known = false;
             for (int k = 0; k < npcis; k++) known |= pcis[k] == cell.pci;
             if (!known) {
-                if (candidate.pci == cell.pci && candidate.tdd == cell.tdd && now - candidate_time < 15000000 &&
-                    fabsf(candidate.cfo_hz - cell.cfo_hz) <= 5500 &&
-                    (candidate.sss_quality >= 0.40f || cell.sss_quality >= 0.40f)) {
+                bool again = false;
+                for (int k = 0; k < 6 && !again; k++)
+                    again = candidate[k].pci >= 0 && now - candidate[k].time_us < 20000000 &&
+                            th_same_cell(&candidate[k], &cell, c->mhz);
+                if (again) {
                     if (npcis < 8) pcis[npcis++] = cell.pci;
                 } else {
-                    candidate = cell;
-                    candidate_time = now;
+                    candidate[ncandidate++ % 6] = cell;
+                    if (heard.pci < 0) heard = cell;    /* aim at it, to see it again */
                     found = false;
                 }
             }
@@ -588,6 +610,7 @@ static void hunt(void) {
             float ppb = cell.cfo_hz * 1000.0f / c->mhz;
             rx.xtal_ppb = wide || !rx.xtal_known ? ppb : rx.xtal_ppb + 0.2f * (ppb - rx.xtal_ppb);
             rx.xtal_known = true;
+            heard = cell;
             last_pci = c->pci = cell.pci;
             snr = c->snr_db = cell.snr_db;
             tdd = c->tdd = cell.tdd;
@@ -760,7 +783,11 @@ static void setup(void) {
             /* What to compare between boards, or to report. */
             ui_text(S(6), BODY_END - ui_font_h(FONT_SMALL), FONT_SMALL, C_DIM, C_BLACK, 0,
                     "v%s g%d/%d n%.0f %.0f %.0f %.0f %+.1fppm", CYD_VERSION, scan_gain, th_radio_gain_max(),
-                    rx.floors[0], rx.floors[1], rx.floors[2], rx.floors[3], rx.xtal_ppb / 1000);
+                    th_floor(&rx, 1960), th_floor(&rx, 2140), th_floor(&rx, 2355), th_floor(&rx, 2600),
+                    rx.xtal_ppb / 1000);
+            if (HW_QUIET)
+                ui_text(S(6), BODY_END - 2 * ui_font_h(FONT_SMALL), FONT_SMALL, C_DIM, C_BLACK, 0,
+                        "screen noise kept out of the radio: %.0f dB", screen_noise);
             tabs();
             redraw = false;
         }

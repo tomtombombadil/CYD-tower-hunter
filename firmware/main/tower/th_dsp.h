@@ -35,6 +35,9 @@ typedef struct {
     float cfo_hz;     /* frequency offset of the cell vs. our tuning */
     float snr_db;     /* from the PSS channel estimate */
     float sync_db;    /* PSS power, dB relative to one ADC LSB^2 */
+#ifdef TH_CYD
+    int64_t time_us;  /* when this PSS began, by the board's clock */
+#endif
 } th_cell_t;
 
 typedef struct {

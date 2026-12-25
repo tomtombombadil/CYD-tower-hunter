@@ -47,6 +47,9 @@ bool hw_event(hw_event_t *ev) {
     *ev = (hw_event_t){(ev_type_t)t, (int16_t)x, (int16_t)y};
     return true;
 }
+#if HW_QUIET
+void hw_quiet(bool on) { (void)on; }
+#endif
 int64_t hw_us(void) { return ++sim_us; }
 void hw_sleep_ms(int ms) { sim_us += ms * 1000; }
 unsigned hw_free_heap(void) { return 64 * 1024; }
@@ -78,13 +81,20 @@ size_t hw_try_send(const void *data, size_t size) {
     return size;
 }
 
+static int64_t started;
+static int aim = -1;
+void th_radio_aim(int phase_us, bool must) { (void)must; aim = phase_us; }
 bool th_radio_capture(unsigned lo, unsigned count, uint32_t **out) {
     static uint32_t raw[16384];
+    if (aim >= 0) sim_us += ((aim - sim_us) % 5000 + 5000) % 5000;
+    aim = -1;
+    started = sim_us;
     fill(lo, count, raw);
-    sim_us += count == 4096 ? 15000 : 70000;    /* roughly the board's pace */
+    sim_us += count == 4096 ? 15130 : 90370;    /* roughly the board's pace */
     *out = raw;
     return true;
 }
+int64_t th_radio_time(void) { return started; }
 void th_radio_set_gain(int gain) { sim_gain = gain; }
 int th_radio_gain_max(void) { return 79; }
 void th_radio_set_bandwidth(unsigned mhz) { (void)mhz; }
