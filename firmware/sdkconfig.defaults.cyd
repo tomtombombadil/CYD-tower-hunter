@@ -1,0 +1,12 @@
+# Tower Hunter on the original ESP32 Cheap Yellow Displays (4 MB flash).
+# Use after sdkconfig.defaults.esp32.
+CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions-cyd.csv"
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=12288
+# The board's USB-serial chip is reliable at this rate.
+CONFIG_ESP_SDR_UART_BAUD=921600
+# The app never uses Wi-Fi traffic: keep its receive buffers small.
+CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
+# The detector keeps the only core busy for longer than the idle check allows.
+# CONFIG_ESP_TASK_WDT_EN is not set

@@ -9,6 +9,9 @@ if(NOT IDF_TARGET IN_LIST esp_sdr_supported_targets)
 endif()
 
 option(TOWER_HUNTER "Build the Tower Hunter app (ESP32-C6 + Waveshare LCD)" ON)
+# Original ESP32 "Cheap Yellow Display" boards: -DCYD_BOARD=<build name from
+# cyd-boards.json>. Without it the esp32 target builds plain ESP-SDR.
+set(CYD_BOARD "" CACHE STRING "Tower Hunter on a CYD: 28_ILI9341, 28_ST7789, 32_ST7789 or 35_40_ST7796")
 option(SAMPLE_RATE_PROBE "Build volatile hardware sample-rate diagnostics (never package)" OFF)
 
 set(target_dir "targets/${IDF_TARGET}")
@@ -23,6 +26,13 @@ set(dependencies esp_driver_gpio esp_hw_support esp_phy esp_wifi nvs_flash esp_t
 option(RING_PROBE "Build bounded experimental ring diagnostics (never package)" OFF)
 if(IDF_TARGET STREQUAL "esp32c61" OR IDF_TARGET STREQUAL "esp32c6")
     list(APPEND sources "common/ring_capture.c")
+endif()
+if(IDF_TARGET STREQUAL "esp32")
+    list(APPEND dependencies esp_driver_spi)
+    if(CYD_BOARD)
+        list(APPEND sources "tower/th_dsp.c" "tower/th_scan.c" "tower/cyd/cyd_app.c" "tower/cyd/cyd_ui.c" "tower/cyd/cyd_hw.c")
+        list(APPEND target_includes "tower/cyd")
+    endif()
 endif()
 if(IDF_TARGET STREQUAL "esp32c2")
     list(APPEND sources "${target_dir}/heap_guard.c")
@@ -74,6 +84,11 @@ idf_component_register(SRCS "${receiver}" ${sources}
     LDFRAGMENTS ${fragments}
     PRIV_INCLUDE_DIRS "." "common" "tower" ${target_includes} "diagnostics"
     REQUIRES ${dependencies})
+
+if(IDF_TARGET STREQUAL "esp32" AND CYD_BOARD)
+    file(STRINGS "${PROJECT_DIR}/../VERSION" cyd_version LIMIT_COUNT 1)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE TH_CYD=1 "CYD_BOARD_${CYD_BOARD}=1" "CYD_VERSION=\"${cyd_version}\"")
+endif()
 
 # Regenerate at build time (not only CMake configure time). The embedded record
 # is also the artifact exporter's source of revision and UTC build time.

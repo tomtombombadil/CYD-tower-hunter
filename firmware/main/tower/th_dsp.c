@@ -4,6 +4,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef TH_CYD
+bool th_iq_flip;
+#endif
+
 #define PI_F 3.14159265f
 #define SCS 15000.0f
 /* SSS-to-PSS start spacing: FDD adjacent symbols; TDD three symbols apart. */

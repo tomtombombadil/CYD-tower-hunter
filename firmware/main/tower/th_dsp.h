@@ -49,7 +49,12 @@ void th_dsp_init(void);
  * Convert at the input boundary so positive frequency always means RF > LO. */
 static inline int th_sx10(uint32_t v) { return (int)(v & 511u) - (int)(v & 512u); }
 static inline int th_i(uint32_t word) { return th_sx10(word); }
+#ifdef TH_CYD
+extern bool th_iq_flip; /* Setup > Mirror the radio: undo the conversion */
+static inline int th_q(uint32_t word) { int q = th_sx10(word >> 10); return th_iq_flip ? q : -q; }
+#else
 static inline int th_q(uint32_t word) { return -th_sx10(word >> 10); }
+#endif
 
 /* raw: packed words (I in bits 0-9, -Q in bits 10-19, both signed). It is
  * overwritten (used as scratch). Returns the number of output samples. */

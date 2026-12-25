@@ -44,3 +44,13 @@ bool th_measure(float mhz, th_rx_state_t *rx, float cfo_span, th_level_t *level,
 int th_scan(th_rx_state_t *rx, th_carrier_t *carriers, th_scan_cb progress, th_cancel_cb cancel, void *ctx);
 
 const char *th_band_name(float mhz);
+
+/* The last sweep's spectrum, for drawing: one entry per band. */
+typedef struct {
+    const char *name;
+    int start_mhz, end_mhz;
+    const int16_t *db10;    /* dB x 10 per 62.5 kHz bin; INT16_MIN: not swept */
+    int bins;
+} th_pano_t;
+int th_pano_bands(void);
+bool th_pano(int band, th_pano_t *out); /* false before the first sweep */

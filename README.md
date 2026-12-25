@@ -1,134 +1,103 @@
-# Tower Hunter
+# CYD Tower Hunter
 
-**Tower Hunter uses the Wi-Fi radio on a $10 ESP32-C6 board to find LTE cells.**
+**Find LTE cell towers with a "Cheap Yellow Display" and nothing else.**
 
-The board scans for LTE carriers, decodes the Physical Cell ID (PCI) and shows you a live signal meter. Move it from your desk to a window and watch the level change.
+A port of [Tower Hunter](https://github.com/jcpsimmons/tower-hunter) from a 1.47" ESP32-C6 board to the common ESP32 touch-screen boards (CYDs). It uses the ESP32's own Wi-Fi radio as a receiver, finds LTE carriers, reads each cell's ID, and shows a live signal meter you can walk around with.
 
-It reads the public sync signals your phone uses to find a cell. It never joins the LTE network or reads calls, texts or data. The ESP32's Wi-Fi hardware can transmit during [radio calibration](firmware/docs/rx-controls.md#receive-calibration).
-
-```
-┌──────────────────────────────────────┐
-│ HUNT 1/4  B4/66  2132.5 MHz          │
-│ PCI          LEVEL                   │
-│ 214          +38 dB                  │
-│              SNR 17 dB   PEAK +41    │
-│ ██████████████████████░░░░░░░░░|░░░  │
-│ ▁▁▂▂▃▃▃▄▅▅▆▆▇▇▇█▇█                   │
-│  tap: next carrier   hold: rescan    │
-└──────────────────────────────────────┘
-```
-
-## Use a Mac as the screen
-
-If the LCD goes dark and the board still sends readings over USB, you can run the whole hunt from Terminal. You only need [Tower Hunter.command](host/Tower%20Hunter.command) and the Perl that ships with macOS.
-
-1. Connect a board running Tower Hunter with a USB-C **data** cable.
-2. [Download the ZIP](https://github.com/jcpsimmons/tower-hunter/archive/refs/heads/master.zip), unzip it and double-click **host/Tower Hunter.command**. You can keep that file anywhere and use it offline.
-3. Press **S** to scan. Allow about a minute. The Mac shows the scan as it happens, then the live meter, the last cell ID and how long ago the board heard it.
-
-| Key | What it does |
-|---|---|
-| **S** | Scan again and load the carrier list on both screens |
-| **N** | Tune to the next carrier in the Mac's list |
-| **1** through **9** | Tune to a numbered row |
-| **R** | Resume after another program put the board in host mode |
-| **Q** | Close the display and leave the board running |
-
-Opening the display picks up an existing hunt without restarting it. If you connected after a scan, press **S** to get the list. Tuning from the Mac leaves the board on one frequency. Press **S** before unplugging if you want to cycle through the full list with the BOOT button.
-
-If Finder won't open the file, run it in Terminal from the unzipped folder. You can also run this from an existing clone of the repo.
-
-```sh
-/usr/bin/perl "host/Tower Hunter.command"
-```
-
-If the display stays on **Waiting for USB**, close other serial monitors and unplug any other ESP boards. To pick a port yourself, run `ls /dev/cu.usbmodem*` and use the name it prints in place of `/dev/cu.usbmodemXXXX`.
-
-```sh
-/usr/bin/perl "host/Tower Hunter.command" --port /dev/cu.usbmodemXXXX
-```
-
-## Status
-
-The Waveshare ESP32-C6-LCD-1.47 picked up three LTE carriers at a window and decoded cell IDs repeatedly. The Mac display ran the scan over USB. The meter updates between decodes because a short snapshot can miss the sync signals.
-
-## Hardware
-
-- **Waveshare ESP32-C6-LCD-1.47** (ESP32-C6, 8 MB flash, 172x320 ST7789 screen). Other ESP32-C6 boards also work for receiving, but the screen pins are for this one.
-- A USB-C cable. A power bank turns it into a handheld.
-- Tap **BOOT** for the next carrier or hold it to rescan. RESET reboots the board.
-
-## How it works
-
-1. **The Wi-Fi radio as an SDR.** [ESP-SDR](https://github.com/ESPARGOS/esp-sdr) found an undocumented debug path that lets the CPU read the raw I/Q samples behind the C6's Wi-Fi modem, and retunes the radio outside Wi-Fi channels. On the C6 that reaches about **1950 to 2850 MHz**, which covers the LTE downlink of bands 2/25 (top part), 4/66, 30 and 41. This firmware is a fork of ESP-SDR with an app on top.
-2. **Snapshots.** The C6 grabs about 1 ms of radio at 16 million samples per second, 16 MHz wide.
-3. **Sweep.** The board takes snapshots every 10 MHz. LTE carriers show up in the spectrum as flat blocks 4.5, 9, 13.5 or 18 MHz wide.
-4. **Sync signals.** Every LTE cell sends a **Primary Sync Signal** (PSS) and a **Secondary Sync Signal** (SSS) every 5 ms, in the middle 0.93 MHz of the carrier. The firmware mixes the carrier's centre down, filters it to 2 MS/s, and correlates against the three possible PSS sequences. That gives the cell's N_ID2, its timing and its frequency offset. Then it decodes the SSS next to it for N_ID1. **PCI = 3 x N_ID1 + N_ID2** (0 to 503).
-5. **Crystal.** The board's crystal is a few ppm off, which at 2 GHz is tens of kHz. The first cell decoded calibrates it, and the value is saved to flash.
-6. **Hunt.** The board stays on one carrier and measures the level in dB above the receiver's noise floor. When it catches a sync signal, it reports the PCI and signal-to-noise ratio (SNR).
-
-The detector is plain C (`firmware/main/tower/th_dsp.c`) with a readable Python twin (`host/lte_sync.py`). Both are tested on synthetic LTE signals.
-
-| Stage | Where | What it finds |
+| Hunt | List | Bands |
 |---|---|---|
-| Sweep | `th_scan.c` | carrier blocks in a 62.5 kHz-resolution panorama |
-| PSS search | `th_dsp.c` | N_ID2, timing, frequency offset |
-| SSS decode | `th_dsp.c` | N_ID1, PCI and FDD vs TDD spacing |
-| Hunt | `th_app.c` | live level, PCI, SNR, peak hold, sparkline |
+| ![Hunt screen](docs/img/hunt.png) | ![List screen](docs/img/list.png) | ![Bands screen](docs/img/bands.png) |
 
-## Build and flash
+*These pictures come from the firmware running on simulated signals.*
 
-You need [ESP-IDF](https://docs.espressif.com/projects/esp-idf/) at the commit ESP-SDR pins (`firmware/firmware-targets.json`, currently `25fe69f9`).
+> **Status: not yet tried on a real board.** The app passes its tests on synthetic LTE signals, and the ESP32 build runs in an emulator. The radio, the screens and the touch panels still need a first run on hardware. Please [open an issue](https://github.com/tomtombombadil/CYD-tower-hunter/issues) with what you see.
 
-```sh
-git clone --recursive https://github.com/jcpsimmons/tower-hunter
-cd tower-hunter/firmware
-idf.py -B build-c6 -DIDF_TARGET=esp32c6 -DSDKCONFIG=build-c6/sdkconfig \
-  -DSDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.defaults.esp32c6;sdkconfig.defaults.tower" build
-idf.py -B build-c6 -p /dev/cu.usbmodemXXXX flash
+## Install
+
+**https://tomtombombadil.github.io/CYD-tower-hunter/** in Chrome or Edge on a computer: pick your board, click Install.
+
+| Board (what's printed on the back) | Firmware |
+|---|---|
+| 2.8" ESP32-2432S028, single micro-USB (ILI9341) | `TTB-CYD-TowerHunter_2.8in_ILI9341_Resistive` |
+| 2.8" ESP32-2432S028, micro-USB + USB-C (ST7789) | `TTB-CYD-TowerHunter_2.8in_ST7789_Resistive` |
+| 3.2" ESP32-32E, 240x320 | `TTB-CYD-TowerHunter_3.2in_ST7789_Resistive` |
+| 3.5" ESP32-32E, 320x480 | `TTB-CYD-TowerHunter_3.5in_ST7796_Resistive` |
+| 4.0" ESP32-32E, 320x480 | `TTB-CYD-TowerHunter_4.0in_ST7796_Resistive` |
+
+The ESP32-S3 boards aren't supported yet. The ESP32-C5 board is a poor fit: its radio only tunes down to about 2200 MHz, which misses the main US LTE bands here (2/25 and 4/66).
+
+To flash by hand, download the file from the installer page and use PowerShell (change `COM5` to your port):
+
+```powershell
+python -m venv esptool-venv
+.\esptool-venv\Scripts\python.exe -m pip install esptool
+.\esptool-venv\Scripts\python.exe -m esptool --chip esp32 --port COM5 write-flash 0x0 TTB-CYD-TowerHunter_2.8in_ST7789_Resistive.bin
 ```
 
-It boots, sweeps (about a minute), then hunts the strongest carrier.
+## Use
 
-## Logging a drive
+On the first start, tap the four crosses to set up the touch screen. Then it scans by itself.
 
-The board prints one JSON line per reading over USB. Quit the Mac display before starting the logger.
+| Screen | What it does |
+|---|---|
+| **HUNT** | One carrier: cell ID, level, signal-to-noise ratio, peak, and a graph of the last few minutes. Tap the left or right half for the previous or next carrier. |
+| **LIST** | Every carrier found, measured in turn so you can compare them live. Tap one to hunt it. |
+| **BANDS** | The last sweep drawn as a spectrum. Green marks confirmed cells. Tap a strip to hunt the nearest one. |
+| **SCAN** | Sweeps again. **HUNT NOW** stops early and uses what it has found. |
+| **SETUP** | Touch calibration, screen rotation and colors. |
 
-```sh
-cd host && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
-.venv/bin/python th_log.py log --out drive.jsonl   # live meter in the terminal
-.venv/bin/python th_log.py plot drive.jsonl        # chart of the level over time
-.venv/bin/python th_log.py hunt 2132.5             # lock onto one carrier
+The **BOOT** button works without the touch screen: tap for the next carrier, hold to rescan. Press it while the title screen shows to redo the touch setup.
+
+### What differs from the ESP32-C6 version
+
+- A 320x240 or 480x320 touch screen instead of 320x172 with one button.
+- New List, Bands and Setup screens, and a graph that covers minutes instead of seconds.
+- The radio reaches lower: about 1850 MHz instead of 1950, so it can cover all of band 2/25.
+- The detector is the same code.
+
+### Limits
+
+- Levels are relative to the board's own noise floor. Compare readings from the same board only.
+- It can't reach the low bands (600, 700, 850 MHz). In the US it sees mostly bands 4/66 and 2/25.
+- 5G-only carriers show up in Bands but don't decode.
+- The antenna is made for 2.4 GHz Wi-Fi, so expect the best results at a window or outside.
+- Cell IDs and frequencies together can give away roughly where you are. Think before posting a screenshot.
+
+It reads the public sync signals every tower broadcasts. It never joins the network and can't read calls, texts or data. The Wi-Fi hardware can transmit briefly during its own [calibration](firmware/docs/rx-controls.md#receive-calibration).
+
+## Log to a PC
+
+The board prints one JSON line per reading at 921600 baud. In PowerShell, from this repo's `host` folder:
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe th_log.py log --out drive.jsonl    # record
+.\.venv\Scripts\python.exe th_log.py plot drive.jsonl         # chart it
+.\.venv\Scripts\python.exe th_log.py hunt 2132.5              # tune to one carrier
 ```
 
-Stock ESP-SDR serial commands still work, so the [browser viewer](https://espargos.net/espsdr/app/) can connect too. They pause the app until you tap the button or send `TH RESUME`. `host/capture.py` grabs raw snapshots for offline analysis.
+Stock [ESP-SDR](https://github.com/ESPARGOS/esp-sdr) commands also work and pause the app until you tap the screen. If the touch setup went wrong, send `TH CAL`.
 
-## Limits
+## Build
 
-- **Levels are relative** to the receiver's noise floor. Compare readings from the same board.
-- The C6 can't reach the low bands (600/700/850 MHz) or band 3 (1800 MHz). In the US it sees mostly mid-band AWS (4/66) and PCS (2/25 top).
-- It finds the **strongest** cell on a carrier per snapshot. Weaker neighbours show up as "+N more" over time.
-- Band 41 in the US is now mostly 5G NR, which uses different sync signals. Those carriers show up in the sweep but don't decode.
-- **Privacy.** Cell IDs and frequencies together can narrow down your location. Blur them before you post a scan.
+GitHub Actions builds every push. To build on Windows, install [ESP-IDF](https://docs.espressif.com/projects/esp-idf/) at commit `25fe69f9`, clone this repo with `--recursive`, and in an ESP-IDF PowerShell:
 
-## Tests
-
-From the repository root, use the Python environment from the logging instructions above.
-
-```sh
-cd host
-.venv/bin/python test_lte_sync.py     # Python reference detector
-.venv/bin/python test_c_detector.py   # firmware detector built for the host
-.venv/bin/python test_scan.py         # sweep and carrier confirmation
-.venv/bin/python test_capture.py      # USB capture
-.venv/bin/python test_mac_monitor.py  # simulated USB board and keyboard on macOS
+```powershell
+cd firmware
+idf.py -B build-cyd "-DIDF_TARGET=esp32" "-DCYD_BOARD=28_ST7789" "-DSDKCONFIG=build-cyd/sdkconfig" "-DSDKCONFIG_DEFAULTS=sdkconfig.defaults.esp32;sdkconfig.defaults.cyd" build
+idf.py -B build-cyd "-DSDKCONFIG=build-cyd/sdkconfig" -p COM5 flash
 ```
 
-## Credits and licence
+`CYD_BOARD` is a `build` name from [cyd-boards.json](firmware/cyd-boards.json). The CYD code is in `firmware/main/tower/cyd`: `cyd_app.c` (screens), `cyd_ui.c` (drawing), `cyd_hw.c` (display, touch, button), `cyd_board.h` (pins). `host/test_cyd_app.py` runs the whole app against synthetic towers and can save a picture of each screen.
 
-- [ESP-SDR](https://github.com/ESPARGOS/esp-sdr) by ESPARGOS (GPL-3.0) handles the radio capture. `firmware/` is a fork of commit `3ab3b65`. It adds the Tower Hunter app (`firmware/main/tower/`), a hook in `main/families/c5_c6_c61/receiver.c` and build options. See [the original README](firmware/UPSTREAM-README.md).
-- Inspired by [NoModem](https://github.com/jonathanmuller/NoModem), which runs a whole LTE phone on an ESP32-S3.
-- `host/make_font.py` renders DejaVu Sans Mono Bold to bitmaps.
-- [esp-dsp](https://github.com/espressif/esp-dsp) (Apache-2.0) as a submodule.
+The original ESP32-C6 version still builds from this repo; see [its README](docs/ESP32-C6.md).
 
-Licensed **GPL-3.0-or-later**, like ESP-SDR.
+## Credits and license
+
+- [Tower Hunter](https://github.com/jcpsimmons/tower-hunter) by jcpsimmons: the LTE detector, the scanner and the idea.
+- [ESP-SDR](https://github.com/ESPARGOS/esp-sdr) by ESPARGOS: the raw radio capture.
+- [LovyanGFX](https://github.com/lovyan03/LovyanGFX): the display start-up values.
+- [esp-dsp](https://github.com/espressif/esp-dsp) by Espressif, and the DejaVu fonts.
+
+Licensed **GPL-3.0-or-later**, like the projects it is built on.

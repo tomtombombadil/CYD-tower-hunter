@@ -1,0 +1,334 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CYD Tower Hunter – Install</title>
+<meta name="description" content="Install Tower Hunter, an LTE cell finder, on an ESP32 Cheap Yellow Display straight from your browser.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Condensed:wght@500;700&display=swap" rel="stylesheet">
+<script type="module" src="https://unpkg.com/esp-web-tools@10.4.0/dist/web/install-button.js?module"></script>
+<style>
+  /* Colors from the board's own screens: black, signal green, meter cyan */
+  :root {
+    --navy:    #0B0F12;
+    --navy-2:  #1B2329;
+    --hat:     #0B6B8F;
+    --gold:    #3CE65A;
+    --gold-d:  #23A93D;
+    --ink:     #1B2329;
+    --muted:   #55616A;
+    --paper:   #F2F5F4;
+    --card:    #FFFFFF;
+    --line:    #D3DAD8;
+    --warn-bg: #FFEBBF;
+    --link:    #0B6B8F;
+    --focus:   #0B6B8F;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --ink:     #E8F0EE;
+      --muted:   #A3B0B6;
+      --paper:   #0B0F12;
+      --card:    #171E23;
+      --line:    #2E3940;
+      --warn-bg: #3A3120;
+      --link:    #3CC8FF;
+      --focus:   #3CC8FF;
+    }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    background: var(--paper);
+    color: var(--ink);
+    font: 400 17px/1.55 "Barlow", system-ui, sans-serif;
+  }
+  a { color: var(--link); text-underline-offset: 2px; }
+  a:focus-visible, button:focus-visible, select:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+  .wrap { max-width: 820px; margin: 0 auto; padding: 0 16px; }
+
+  /* ---- Header: night sky, gold title, the splash screen ---- */
+  header.hero {
+    background: linear-gradient(180deg, var(--navy) 0%, var(--navy-2) 100%);
+    color: #E8F0EE;
+    border-bottom: 6px solid var(--gold);
+  }
+  .hero .wrap {
+    display: grid;
+    grid-template-columns: 1fr;
+    gap: 28px;
+    align-items: center;
+    padding-top: 36px;
+    padding-bottom: 36px;
+  }
+  .hero h1 {
+    font: 700 clamp(2.3rem, 7vw, 3.5rem)/0.98 "Barlow Condensed", sans-serif;
+    margin: 0 0 14px;
+    color: var(--gold);
+    letter-spacing: -0.01em;
+  }
+  .hero p { margin: 0; font-size: 1.08rem; }
+  .hero .ver { margin-top: 14px; font-size: 0.92rem; opacity: 0.75; max-width: none; }
+  @media (max-width: 600px) {
+    .hero .wrap { grid-template-columns: 1fr auto; gap: 14px; padding-top: 22px; padding-bottom: 22px; align-items: start; }
+    .hero p { font-size: 1rem; }
+  }
+
+  main { padding: 32px 0 56px; }
+  h2 {
+    font: 700 1.9rem/1.1 "Barlow Condensed", sans-serif;
+    margin: 48px 0 14px;
+  }
+  h3 { font: 600 1.15rem/1.3 "Barlow", sans-serif; margin: 22px 0 6px; }
+
+  /* ---- Install: the steps, then the one picker + button ---- */
+  .install-card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-top: 6px solid var(--gold);
+    border-radius: 10px;
+    padding: 24px 22px 20px;
+  }
+  .install-card h2 { margin-top: 0; }
+  ol.steps { list-style: none; padding: 0; margin: 0 0 20px; counter-reset: s; }
+  ol.steps > li {
+    counter-increment: s;
+    position: relative;
+    padding: 0 0 14px 44px;
+  }
+  ol.steps > li::before {
+    content: counter(s);
+    position: absolute; left: 0; top: 0;
+    width: 30px; height: 30px; border-radius: 50%;
+    display: grid; place-items: center;
+    background: var(--hat); color: #fff;
+    font: 700 1rem "Barlow Condensed", sans-serif;
+  }
+  ol.steps strong { font-weight: 600; }
+
+  .notice {
+    background: var(--warn-bg);
+    border-left: 4px solid var(--gold-d);
+    padding: 12px 16px;
+    margin: 0 0 18px;
+  }
+  .notice[hidden] { display: none; }
+
+  .flash {
+    display: grid;
+    grid-template-columns: 1fr auto;
+    gap: 12px;
+    align-items: end;
+    padding-top: 16px;
+    border-top: 1px solid var(--line);
+  }
+  .flash label { display: block; font-weight: 600; margin-bottom: 6px; }
+  select {
+    width: 100%;
+    min-height: 50px;
+    font: 500 1.05rem "Barlow", sans-serif;
+    color: var(--ink);
+    background: var(--paper);
+    border: 2px solid var(--navy-2);
+    border-radius: 8px;
+    padding: 8px 12px;
+  }
+  @media (prefers-color-scheme: dark) { select { border-color: var(--line); } }
+  .install {
+    appearance: none;
+    border: 0;
+    border-radius: 8px;
+    background: var(--gold);
+    color: #0B0F12;
+    font: 700 1.15rem "Barlow", sans-serif;
+    padding: 12px 34px;
+    min-height: 50px;
+    cursor: pointer;
+    box-shadow: inset 0 -4px 0 var(--gold-d);
+  }
+  .install:hover { background: #62EE7B; }
+  .install:disabled { opacity: 0.45; cursor: not-allowed; }
+  .unsupported { color: var(--muted); font-size: 0.95rem; display: block; }
+  .chosen { margin: 12px 0 0; color: var(--muted); font-size: 0.95rem; min-height: 1.5em; }
+  .chosen .untested { color: #B0601C; font-weight: 600; }
+  @media (prefers-color-scheme: dark) { .chosen .untested { color: var(--gold); } }
+  @media (max-width: 600px) {
+    .flash { grid-template-columns: 1fr; }
+    .install { width: 100%; }
+  }
+
+  /* ---- Reference sections below the flasher ---- */
+  .boards { border-top: 2px solid var(--ink); }
+  .board {
+    display: grid;
+    grid-template-columns: 4.6rem 1fr;
+    gap: 4px 16px;
+    padding: 14px 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .size { font: 700 2.3rem/0.9 "Barlow Condensed", sans-serif; color: var(--hat); }
+  @media (prefers-color-scheme: dark) { .size { color: var(--gold); } }
+  .board h3 { margin: 0; }
+  .board p { margin: 4px 0 0; color: var(--muted); font-size: 0.97rem; }
+  .board .tag {
+    display: inline-block; margin-top: 6px; padding: 1px 8px;
+    border: 1px solid var(--gold-d); border-radius: 4px; font-size: 0.88rem;
+  }
+
+  .after li { margin-bottom: 8px; }
+
+  footer { color: var(--muted); font-size: 0.92rem; padding: 0 0 40px; }
+  .loading { color: var(--muted); padding: 12px 0; }
+  .shots { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 18px; }
+  .shots figure { margin: 0; }
+  .shots img { width: 100%; height: auto; display: block; border-radius: 6px; border: 3px solid var(--navy-2); }
+  .shots figcaption { margin-top: 6px; font-size: 0.97rem; }
+  .shots b { font-weight: 600; }
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="wrap">
+    <div>
+      <h1>CYD Tower Hunter</h1>
+      <p>Find LTE cell towers with an ESP32 "Cheap Yellow Display" and nothing else. It listens with the board's own Wi-Fi radio, reads each cell's ID, and shows a live signal meter you can walk around with.</p>
+      <p class="ver" id="ver">&nbsp;</p>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="install-card" aria-labelledby="install-h">
+    <h2 id="install-h">Install</h2>
+    <p class="notice" id="no-serial" hidden>
+      This browser can't talk to USB devices. Open this page in <strong>Chrome</strong> or <strong>Edge</strong> on a computer to install.
+    </p>
+    <ol class="steps">
+      <li><strong>Use Chrome or Edge on a computer.</strong> Firefox, Safari and phones can't reach USB devices.</li>
+      <li><strong>Plug the board into the computer</strong> with a USB cable that carries data (some cables only charge).</li>
+      <li><strong>Pick your board below and click Install.</strong> Choose the serial port that appears. None on Windows? Install the <a href="https://www.wch-ic.com/downloads/CH341SER_EXE.html" target="_blank" rel="noopener">CH340 USB driver</a> and try again.</li>
+      <li><strong>Wait for "Installation complete",</strong> then press the board's reset button.</li>
+    </ol>
+
+    <div class="flash">
+      <div>
+        <label for="board">Your board</label>
+        <select id="board" disabled><option>Loading boards…</option></select>
+      </div>
+      <esp-web-install-button id="installer">
+        <button class="install" slot="activate" type="button" id="install-btn" disabled>Install</button>
+        <span class="unsupported" slot="unsupported">Installing needs Chrome or Edge on a computer.</span>
+        <span class="unsupported" slot="not-allowed">Installing needs a secure (https) page.</span>
+      </esp-web-install-button>
+    </div>
+    <p class="chosen" id="chosen">Not sure which board you have? See <a href="#boards-h">Which board do I have?</a> below.</p>
+  </section>
+
+  <h2 id="boards-h">Which board do I have?</h2>
+  <p>Check the text printed on the back. These are all original ESP32 boards; the ESP32-S3 and ESP32-C5 displays aren't supported.</p>
+  <div class="boards" id="boards"><p class="loading">Loading boards…</p></div>
+
+  <h2>First start</h2>
+  <ol class="after">
+    <li><strong>Tap the four crosses</strong> to set up the touch screen. Tap the BOOT button instead to skip it and use the board with that button alone.</li>
+    <li><strong>Let it scan.</strong> It sweeps the LTE bands, then checks each likely carrier for a real cell.</li>
+    <li><strong>Pick a carrier</strong> from the list, and move around. By a window or outside works best.</li>
+  </ol>
+
+  <h2>The screens</h2>
+  <div class="shots">
+    <figure><img src="img/hunt.png" width="320" height="240" alt="Hunt screen: cell ID 214, level, SNR, peak, a meter and a graph"><figcaption><b>Hunt:</b> one carrier up close, with a graph of the last few minutes.</figcaption></figure>
+    <figure><img src="img/list.png" width="320" height="240" alt="List screen: four carriers with level bars"><figcaption><b>List:</b> every carrier found, with live levels side by side.</figcaption></figure>
+    <figure><img src="img/bands.png" width="320" height="240" alt="Bands screen: a spectrum strip for each LTE band"><figcaption><b>Bands:</b> the last sweep as a spectrum. Green is a confirmed cell.</figcaption></figure>
+  </div>
+  <p>These pictures come from the firmware running on simulated signals.</p>
+
+  <h2>If something looks wrong</h2>
+  <ul class="after">
+    <li><strong>Blank or garbled screen on a 2.8" board:</strong> it has the other display driver. Install the other 2.8" version.</li>
+    <li><strong>Colors look like a negative, or red and blue are swapped:</strong> fix it in Setup. The board remembers.</li>
+    <li><strong>Taps land in the wrong place:</strong> Setup, then Calibrate touch. Can't reach it? Press BOOT while the title screen shows, just after the start.</li>
+    <li><strong>It sees signals in Bands but never confirms a cell,</strong> even at a window: turn on "Mirror the radio (I/Q)" in Setup, scan again, and please <a href="https://github.com/tomtombombadil/CYD-tower-hunter/issues">tell us</a>.</li>
+  </ul>
+  <p>It only listens to the public signals every tower broadcasts. It never joins the network and can't read calls, texts or data. Cell IDs can give away roughly where you are, so think before posting a screenshot.</p>
+</main>
+
+<footer class="wrap">
+  <p>A port of <a href="https://github.com/jcpsimmons/tower-hunter">Tower Hunter</a> by jcpsimmons, built on <a href="https://github.com/ESPARGOS/esp-sdr">ESP-SDR</a> by ESPARGOS. Open source under GPL-3.0: <a href="https://github.com/tomtombombadil/CYD-tower-hunter">source code</a>.</p>
+</footer>
+
+<script>
+  if (!("serial" in navigator)) document.getElementById("no-serial").hidden = false;
+
+  function el(tag, attrs = {}, ...kids) {
+    const e = document.createElement(tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (k === "class") e.className = v; else e.setAttribute(k, v);
+    }
+    for (const k of kids) e.append(k);
+    return e;
+  }
+
+  // "3.2\" ST7789 Resistive" -> ["3.2", "ST7789 Resistive"]
+  function split(title) {
+    const m = title.match(/^([\d.]+)"\s*(.*)$/);
+    return m ? [m[1], m[2]] : ["", title];
+  }
+
+  let boards = [];
+  let fwVersion = "";   // (on the manifest's and firmware's URLs: a browser's cached copy of an older build is never used)
+  const select = document.getElementById("board");
+  const installer = document.getElementById("installer");
+  const btn = document.getElementById("install-btn");
+  const chosen = document.getElementById("chosen");
+
+  function pick() {
+    const b = boards[select.selectedIndex - 1];
+    btn.disabled = !b;
+    if (!b) {
+      installer.removeAttribute("manifest");
+      chosen.replaceChildren("Not sure which board you have? See ", el("a", { href: "#boards-h" }, "Which board do I have?"), " below.");
+      return;
+    }
+    installer.setAttribute("manifest", `manifests/${b.name}.json?v=${encodeURIComponent(fwVersion)}`);
+    const kb = Math.round(b.size / 1024);
+    chosen.replaceChildren(
+      b.hint + " ",
+      ...(b.tested === false ? [el("span", { class: "untested" }, "Not yet tested on this board - please "),
+                                el("a", { href: "https://github.com/tomtombombadil/CYD-tower-hunter/issues" }, "tell us"),
+                                el("span", { class: "untested" }, " if it works. ")] : []),
+      el("a", { href: `firmware/${b.file}`, download: b.file }, `Download the file instead`),
+      ` (${kb} KB, flash at 0x0).`);
+  }
+  select.addEventListener("change", pick);
+
+  fetch("boards.json", { cache: "no-store" })
+    .then(r => { if (!r.ok) throw new Error(r.status); return r.json(); })
+    .then(data => {
+      document.getElementById("ver").textContent = `Firmware ${data.version}, built ${data.built}`;
+      fwVersion = data.version;
+      boards = data.boards;
+      select.replaceChildren(el("option", { value: "" }, "Choose your board…"),
+        ...boards.map(b => { const [s, rest] = split(b.title);
+          return el("option", { value: b.name }, `${s}" ${rest}${b.tested === false ? " (untested)" : ""}`); }));
+      select.disabled = false;
+      pick();
+      document.getElementById("boards").replaceChildren(...boards.map(b => {
+        const [s, rest] = split(b.title);
+        return el("div", { class: "board" },
+          el("div", { class: "size", "aria-hidden": "true" }, s),
+          el("div", {}, el("h3", {}, `${s}" ${rest}`), el("p", {}, b.hint),
+            ...(b.tested === false ? [el("span", { class: "tag" }, "Not yet tested on this board")] : [])));
+      }));
+    })
+    .catch(() => {
+      select.replaceChildren(el("option", {}, "The board list didn't load"));
+      document.getElementById("boards").replaceChildren(
+        el("p", { class: "loading" }, "The board list didn't load. Refresh the page; if it still fails, open an issue on GitHub."));
+    });
+</script>
+</body>
+</html>

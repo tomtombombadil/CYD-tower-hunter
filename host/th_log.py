@@ -1,6 +1,6 @@
 """Log and plot a Tower Hunter session from its USB serial output.
 
-  python th_log.py log  [--port /dev/cu.usbmodemXXXX] [--out drive.jsonl]
+  python th_log.py log  [--port COM5] [--out drive.jsonl]
   python th_log.py plot drive.jsonl [--out drive.png]
   python th_log.py hunt 2132.5      # tell the board to hunt one carrier
   python th_log.py scan             # tell the board to rescan
@@ -11,22 +11,31 @@ and, while hunting, one reading per snapshot (level_db, pci, snr_db, ...).
 from __future__ import annotations
 
 import argparse
-import glob
 import json
 import sys
 import time
 
 
 def find_port() -> str:
-    ports = sorted(glob.glob("/dev/cu.usbmodem*") + glob.glob("/dev/ttyACM*"))
-    if not ports:
-        sys.exit("No ESP32-C6 serial port found. Plug the board in over USB-C.")
-    return ports[0]
+    """Native USB first (ESP32-C6), then the CYD's USB-serial chips."""
+    from serial.tools import list_ports
+    ports = list(list_ports.comports())
+    for vids in ({0x303A}, {0x1A86, 0x10C4, 0x0403}):       # Espressif; WCH, Silicon Labs, FTDI
+        for p in ports:
+            if p.vid in vids:
+                return p.device
+    sys.exit("No board found. Plug it in with a USB data cable, or name the port with --port.")
 
 
 def open_port(port: str | None):
     import serial
-    return serial.Serial(port or find_port(), 115200, timeout=0.5)
+    s = serial.Serial()
+    s.port = port or find_port()
+    s.baudrate = 921600     # the CYD's rate; native USB ignores it
+    s.timeout = 0.5
+    s.dtr = s.rts = False   # on a CYD these lines are wired to reset
+    s.open()
+    return s
 
 
 def cmd_log(a):

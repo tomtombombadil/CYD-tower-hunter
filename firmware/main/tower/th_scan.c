@@ -383,3 +383,14 @@ int th_scan(th_rx_state_t *rx, th_carrier_t *carriers, th_scan_cb progress, th_c
         }
     return nc;
 }
+
+int th_pano_bands(void) { return NBANDS; }
+
+bool th_pano(int band, th_pano_t *out) {
+    if (!pano || band < 0 || band >= NBANDS) return false;
+    int off = 0;
+    for (int b = 0; b < band; b++) off += (bands[b].end - bands[b].start) * BINS_PER_MHZ;
+    *out = (th_pano_t){bands[band].name, bands[band].start, bands[band].end, pano + off,
+                       (bands[band].end - bands[band].start) * BINS_PER_MHZ};
+    return true;
+}

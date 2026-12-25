@@ -1,0 +1,258 @@
+"""Runs the whole CYD app on a PC against four synthetic LTE cells.
+
+A script of taps goes through a skewed, swapped-axis touch panel, so this
+covers calibration, the scan, every screen, host mode and the settings.
+  python test_cyd_app.py [--shots DIR]     # also saves a picture per step
+"""
+import argparse
+import ctypes as ct
+import json
+import pathlib
+import subprocess
+import tempfile
+
+import numpy as np
+from PIL import Image
+from scipy.signal import resample_poly
+
+import synth
+
+HERE = pathlib.Path(__file__).resolve().parent
+TOWER = HERE.parent / "firmware" / "main" / "tower"
+FILL = ct.CFUNCTYPE(None, ct.c_uint, ct.c_uint, ct.POINTER(ct.c_uint32))
+INPUT = ct.CFUNCTYPE(ct.c_int, ct.POINTER(ct.c_int), ct.POINTER(ct.c_int))
+TEXT = ct.CFUNCTYPE(None, ct.c_char_p)
+CELLS = [(2132.5, 214, 60), (1975.0, 37, 34), (2165.0, 88, 22), (2355.0, 301, 14)]   # MHz, PCI, strength
+CFO_PPM = 4.0
+TAP, HOLD, TOUCH = 1, 2, 3
+
+
+class Radio:
+    def __init__(self, flip=False):
+        self.rng = np.random.default_rng(7)
+        self.flip = flip
+        self.scale = 1.0
+        self.frames = {p: resample_poly(synth.lte_frame(p, np.random.default_rng(p)), 25, 24) for _, p, _ in CELLS}
+
+    def fill(self, lo, n, dest):
+        r = self.rng
+        x = 6 * (r.standard_normal(n) + 1j * r.standard_normal(n)) + 25      # noise and LO leak
+        t = np.arange(n) / 16
+        for mhz, pci, amp in CELLS:
+            df = mhz * (1 + CFO_PPM * 1e-6) - lo
+            if abs(df) > 12.5:
+                continue
+            f = self.frames[pci]
+            s = np.fft.fft(f.take(np.arange(n) + r.integers(len(f)), mode="wrap"))
+            s[np.abs(np.fft.fftfreq(n) * 16 + df) >= 8] = 0
+            x = x + self.scale * amp * np.fft.ifft(s) * np.exp(2j * np.pi * df * t)
+        i = np.clip(np.rint(x.real), -512, 511).astype(np.int32)
+        q = np.clip(np.rint(x.imag if self.flip else -x.imag), -512, 511).astype(np.int32)
+        np.ctypeslib.as_array(dest, shape=(n,))[:] = (i & 1023) | ((q & 1023) << 10)
+
+
+class Board:
+    def __init__(self, build, shots, flip=False):
+        self.tmp = tempfile.TemporaryDirectory()
+        so = pathlib.Path(self.tmp.name) / "app.so"
+        subprocess.check_call(
+            ["cc", "-O2", "-g", "-ffp-contract=off", "-Wall", "-Wextra", "-shared", "-fPIC", "-DTH_CYD=1", '-DCYD_VERSION="test"',
+             f"-DCYD_BOARD_{build}=1", "-I", str(TOWER), "-I", str(TOWER / "cyd"), str(HERE / "cyd_sim.c"),
+             *[str(TOWER / f) for f in ("cyd/cyd_app.c", "cyd/cyd_ui.c", "th_dsp.c", "th_scan.c")], "-lm", "-o", str(so)])
+        self.lib = ct.CDLL(str(so))
+        self.radio = Radio(flip)
+        self.build, self.shots, self.log, self.n = build, shots, [], 0
+        self.w = ct.c_int.in_dll(self.lib, "sim_w").value
+        self.h = ct.c_int.in_dll(self.lib, "sim_h").value
+        self.error = None
+
+    def now(self):
+        return ct.c_int64.in_dll(self.lib, "sim_us").value / 1e6
+
+    def shot(self, name):
+        fb = np.ctypeslib.as_array((ct.c_uint16 * (self.w * self.h)).in_dll(self.lib, "sim_fb")).reshape(self.h, self.w)
+        rgb = np.dstack([(fb >> 11) << 3, ((fb >> 5) & 63) << 2, (fb & 31) << 3]).astype(np.uint8)
+        if self.shots:
+            self.shots.mkdir(parents=True, exist_ok=True)
+            Image.fromarray(rgb).save(self.shots / f"{self.build}_{name}.png")
+        return rgb
+
+    def raw(self, x, y):
+        """Raw readings of a panel with swapped, reversed and skewed axes."""
+        return int(3700 - y * 3300 / self.h + x * 0.2), int(300 + x * 3400 / self.w - y * 0.1)
+
+    def touch(self, x, y):
+        """x, y as fractions of the screen."""
+        return TOUCH, x * self.w, y * self.h
+
+    def tab(self, i):
+        return self.touch((i + 0.5) / 5, 0.95)
+
+    def since(self, mark, key="level_db"):
+        return [d for d in self.log[mark:] if isinstance(d, dict) and key in d]
+
+    def run(self, script):
+        gen, state = script(self), {"wait": 0.0}
+
+        @FILL
+        def fill(lo, n, dest):
+            self.radio.fill(lo, n, dest)
+
+        @INPUT
+        def inp(px, py):
+            if self.now() < state["wait"]:
+                return 0
+            try:
+                step = next(gen)
+            except StopIteration:
+                return -1
+            except Exception as e:      # an assertion in the script
+                self.error = e
+                return -1
+            if isinstance(step, (int, float)):          # seconds to wait
+                state["wait"] = self.now() + step
+                return 0
+            state["wait"] = self.now() + 0.2
+            if step[0] == TOUCH:
+                px[0], py[0] = self.raw(step[1], step[2])
+            return step[0]
+
+        @TEXT
+        def text(s):
+            s = s.decode().strip()
+            self.log.append(json.loads(s) if s.startswith("{") else s)
+
+        self.lib.sim_run(fill, inp, text)
+        if self.error:
+            raise self.error
+        assert ct.c_int.in_dll(self.lib, "sim_bad_draws").value == 0, "drew outside the screen"
+
+
+def full_tour(b):
+    m = (24 * b.w // 320)
+    yield 2.5
+    for x, y in ((m, m), (b.w - m, m), (m, b.h - m), (b.w - m, b.h - m)):
+        b.shot("calibrate")
+        yield TOUCH, x, y
+    yield 0.6
+    b.shot("scan_sweep")
+    while not any(isinstance(d, dict) and d.get("event") == "scan_done" for d in b.log):
+        yield 1
+        if b.log[-1].get("phase") == "verify" and b.log[-1]["found"] >= 2:
+            b.shot("scan_verify")
+    found = {d["mhz"]: d["pci"] for d in b.log if isinstance(d, dict) and d.get("event") == "carrier"}
+    want = {mhz: pci for mhz, pci, _ in CELLS}
+    for mhz, pci in found.items():
+        near = min(want, key=lambda k: abs(k - mhz))
+        assert abs(near - mhz) <= 0.11 and want[near] == pci, found
+    assert len(found) == len(CELLS), found
+    print("  scan found", found)
+    yield 6
+    b.shot("list")
+    levels = {d["mhz"]: d["level_db"] for d in b.since(-20)}
+    assert max(levels, key=levels.get) == 2132.5 and len(levels) == 4, levels
+
+    yield b.touch(0.3, 0.13)                    # first row: the strongest
+    mark = len(b.log)
+    for i in range(60):                         # walk away and back
+        b.radio.scale = 0.12 + 0.88 * abs(np.cos(i / 11))
+        yield 1
+    b.shot("hunt")
+    heard = [d for d in b.since(mark) if d["pci"] >= 0]
+    assert heard and all(d["pci"] == 214 for d in heard) and all(abs(d["mhz"] - 2132.5) < .11 for d in heard)
+    lv = [d["level_db"] for d in b.since(mark)]
+    assert max(lv) - min(lv) > 12, (min(lv), max(lv))
+    print(f"  hunt: {len(heard)} of {len(lv)} readings had the cell ID, level {min(lv):.0f} to {max(lv):.0f} dB")
+    b.radio.scale = 1.0
+
+    first = b.log[-1]["mhz"]
+    yield b.touch(0.9, 0.5)                     # right side: next
+    yield 1
+    second = b.log[-1]["mhz"]
+    assert second != first
+    yield b.touch(0.1, 0.5)                     # left side: back
+    yield 1
+    assert b.log[-1]["mhz"] == first
+    yield TAP, 0, 0                             # BOOT button: next
+    yield 1
+    assert b.log[-1]["mhz"] == second
+
+    yield b.tab(2)
+    yield 0.5
+    b.shot("bands")
+    yield b.touch(0.5, 0.35)                    # B2/25 strip: its only cell
+    yield 1
+    assert abs(b.log[-1]["mhz"] - 1975) < 0.11, b.log[-1]
+
+    b.lib.sim_serial(b"FREQ 2442")              # a PC takes the radio
+    yield 1
+    b.shot("host")
+    assert "FREQ 2442" in b.log[-1] and len(b.log) and b.log[-2] == "STOCK"
+    n = len(b.log)
+    yield 2
+    assert len(b.log) == n, "the app must stay quiet in host mode"
+    b.lib.sim_serial(b"TH RESUME")
+    yield 1
+    assert len(b.log) > n
+    b.lib.sim_serial(b"TH HUNT 2165.0")
+    yield 1
+    assert b.log[-1]["mhz"] == 2165.0
+
+    yield b.tab(4)
+    yield 0.5
+    b.shot("setup")
+    body = lambda r: b.touch(0.5, 0.1 + (r + 0.5) * 0.127)
+    yield body(1)                               # turn the screen
+    yield 0.5
+    assert b.raw_turned()
+    # The panel is glued to the glass: the same spot now reads turned round.
+    x, y = b.tab(1)[1:]
+    yield TOUCH, b.w - 1 - x, b.h - 1 - y
+    n = len(b.log)
+    yield 3
+    assert len({d["mhz"] for d in b.since(n)}) >= 4, "the LIST tab wasn't reached on the turned screen"
+
+    yield HOLD, 0, 0                            # rescan, then cancel in the sweep
+    yield 0.5
+    n = len(b.log)
+    yield HOLD, 0, 0
+    yield 2
+    done = [d for d in b.log[n:] if d.get("event") == "scan_done"]
+    assert done and done[0]["carriers"] >= 4, "cancelling must keep the old list"
+
+
+def raw_turned(self):
+    return ct.c_bool.in_dll(self.lib, "sim_panel") is not None and bytes((ct.c_ubyte * 3).in_dll(self.lib, "sim_panel"))[2] == 1
+
+
+Board.raw_turned = raw_turned
+
+
+def no_signal(b):
+    global CELLS
+    keep, CELLS = CELLS, []
+    try:
+        yield 2.5
+        yield TAP, 0, 0                         # skip calibration
+        while not any(isinstance(d, dict) and d.get("event") == "scan_done" for d in b.log):
+            yield 1
+        yield 0.5
+        b.shot("none")
+        assert b.log[-1]["carriers"] == 0
+    finally:
+        CELLS = keep
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--shots", type=pathlib.Path)
+    a = p.parse_args()
+    for build in ("28_ST7789", "35_40_ST7796"):
+        print(build)
+        Board(build, a.shots).run(full_tour)
+        Board(build, a.shots).run(no_signal)
+        print("  ok")
+
+
+if __name__ == "__main__":
+    main()

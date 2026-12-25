@@ -24,7 +24,12 @@
 #endif
 
 #define COMMAND_SIZE 128
+#if SOC_USB_SERIAL_JTAG_SUPPORTED || CONFIG_IDF_TARGET_ESP32S2
 static burst_serial_port_t active_port = BURST_SERIAL_USB;
+#else
+/* No native USB: output before the first command goes to the UART. */
+static burst_serial_port_t active_port = BURST_SERIAL_UART;
+#endif
 static unsigned next_port;
 static unsigned uart_baud = CONFIG_ESP_SDR_UART_BAUD;
 static struct {

@@ -255,6 +255,33 @@ static void command(char *line) {
         reply("ERR command\n");
 }
 
+#ifdef TH_CYD
+#include "tower/th_app.h"
+/* Small radio API for the Tower Hunter app. */
+bool th_radio_capture(unsigned mhz, unsigned n, uint32_t **buf) {
+    if (mhz != frequency_mhz) {
+        frequency_mhz = mhz;
+        rx_ready = false;
+        prepare_rx();
+    }
+    unsigned us;
+    if (!acquire_iq(n, 0, 0, &us)) return false; /* clock 0 = 16 MS/s */
+    *buf = samples;
+    return true;
+}
+void th_radio_set_gain(int index) {
+    hardware_agc = index < 0;
+    if (index >= 0) gain_code = (unsigned)index;
+    apply_gain();
+}
+int th_radio_gain_max(void) {
+    return (int)gain_max;
+}
+void th_radio_set_bandwidth(unsigned mhz) {
+    rx_filter = rx_bandwidth_dcap(mhz);
+}
+#endif
+
 void app_main(void) {
     esp_log_level_set("*", ESP_LOG_NONE);
     esp_err_t e = nvs_flash_init();
@@ -277,5 +304,11 @@ void app_main(void) {
     REG_CLR_BIT(RX_GAIN, BIT(23)); /* Hardware AGC is the default. */
     fflush(stdout);
     burst_serial_init();
+#ifdef TH_CYD
+    /* Tower Hunter owns the main loop; stock serial commands still work and
+     * pause it (see main/tower/cyd/cyd_app.c). */
+    tower_hunter_run(command);
+#else
     burst_serial_serve(command);
+#endif
 }
