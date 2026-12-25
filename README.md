@@ -10,7 +10,7 @@ A port of [Tower Hunter](https://github.com/jcpsimmons/tower-hunter) from a 1.47
 
 *These pictures come from the firmware running on simulated signals.*
 
-> **Status:** runs on the 3.5" board. The others haven't been tried on hardware yet, including both ESP32-S3 boards. Please [open an issue](https://github.com/tomtombombadil/CYD-tower-hunter/issues) with what you see.
+> **Status:** runs on the 3.5" board and the 5.0" ESP32-S3 board. In a first side-by-side the 3.5" found one more carrier and showed higher levels than the 5.0". The other boards haven't been tried on hardware yet. Please [open an issue](https://github.com/tomtombombadil/CYD-tower-hunter/issues) with what you see.
 
 ## Install
 
