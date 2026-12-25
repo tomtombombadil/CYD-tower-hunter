@@ -28,6 +28,8 @@ A port of [Tower Hunter](https://github.com/jcpsimmons/tower-hunter) from a 1.47
 
 The ESP32-C5 board is a poor fit: its radio only tunes down to about 2200 MHz, which misses the main US LTE bands here (2/25 and 4/66).
 
+Updating from the installer page keeps your touch setup and settings, unless you tick its erase box. Flashing the single file by hand resets them.
+
 To flash by hand, download the file from the installer page and use PowerShell (change `COM5` to your port, and `esp32` to `esp32s3` for the S3 boards):
 
 ```powershell
@@ -48,7 +50,7 @@ On the first start, tap the four crosses to set up the touch screen (the ESP32-S
 | **SCAN** | Sweeps again. **HUNT NOW** stops early and uses what it has found. |
 | **SETUP** | Touch calibration, screen rotation and colors. |
 
-The **BOOT** button works without the touch screen: tap for the next carrier, hold to rescan. Press it while the title screen shows to redo the touch setup.
+The **BOOT** button works without the touch screen: tap for the next carrier, hold to rescan, hold for five seconds to redo the touch setup.
 
 ### What differs from the ESP32-C6 version
 
@@ -62,6 +64,8 @@ The **BOOT** button works without the touch screen: tap for the next carrier, ho
 The cell ID is the LTE **PCI** (0 to 503). An Android app that shows cell details, such as Network Cell Info Lite, lists the PCI and band your phone is using, and its neighbors. The same number on the same band in both means Tower Hunter is reading real towers. A PCI that your phone doesn't list isn't wrong: phones mostly report their own carrier's cells.
 
 The app also guards against false IDs: a cell counts only after two separate snapshots agree on the same ID and frequency.
+
+Repeated scans in one place should find the same carriers. A weak one at the edge of reception can still come and go.
 
 ### Limits
 

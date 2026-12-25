@@ -32,9 +32,9 @@
 #define HW_BUF_PX (UI_W * 8)
 extern uint16_t *hw_buf;        /* pixels to send: RGB565, byte-swapped for SPI */
 
-typedef enum { EV_NONE, EV_TAP, EV_HOLD, EV_TOUCH } ev_type_t;
+typedef enum { EV_NONE, EV_TAP, EV_HOLD, EV_TOUCH, EV_LONG } ev_type_t;
 typedef struct {
-    ev_type_t type;             /* EV_TAP and EV_HOLD are the BOOT button */
+    ev_type_t type;             /* EV_TAP, EV_HOLD, EV_LONG: the BOOT button */
     int16_t x, y;               /* EV_TOUCH: raw readings, or pixels (HW_TOUCH_CAL 0) */
 } hw_event_t;
 

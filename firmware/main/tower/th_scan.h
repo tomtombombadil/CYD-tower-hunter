@@ -41,6 +41,13 @@ typedef struct {
 bool th_measure(float mhz, th_rx_state_t *rx, float cfo_span, th_level_t *level, th_cell_t *cell, bool *found);
 
 /* Sweep the bands, fill carriers (strongest first), return how many. */
+#ifdef TH_CYD
+/* Carriers to check first, and longest: the last scan's. */
+void th_scan_known(const th_carrier_t *list, int count);
+extern unsigned th_captures, th_capture_errors; /* since the last scan began */
+/* th_measure with the full crystal search, whatever is known already. */
+bool th_measure_wide(float mhz, th_rx_state_t *rx, th_level_t *level, th_cell_t *cell, bool *found);
+#endif
 int th_scan(th_rx_state_t *rx, th_carrier_t *carriers, th_scan_cb progress, th_cancel_cb cancel, void *ctx);
 
 const char *th_band_name(float mhz);

@@ -38,6 +38,17 @@ const char *th_band_name(float mhz) {
     return "?";
 }
 
+#ifdef TH_CYD
+unsigned th_captures, th_capture_errors;
+static bool capture_counted(unsigned mhz, unsigned n, uint32_t **raw) {
+    bool ok = th_radio_capture(mhz, n, raw);
+    th_captures++;
+    th_capture_errors += !ok;
+    return ok;
+}
+#define th_radio_capture capture_counted
+#endif
+
 /* --- small fixed-point FFT ------------------------------------------- */
 static int16_t tw_re[NFFT / 2], tw_im[NFFT / 2], hann[NFFT];
 static bool fft_ready;
@@ -185,6 +196,121 @@ static void propose(guess_t *list, int *count, float centre, float width, float 
     list[i] = (guess_t){centre, width, score};
 }
 
+#ifdef TH_CYD
+bool th_measure_wide(float mhz, th_rx_state_t *rx, th_level_t *level, th_cell_t *cell, bool *found) {
+    th_rx_state_t open = *rx;
+    open.xtal_known = false;
+    return th_measure(mhz, &open, 0, level, cell, found);
+}
+
+static th_carrier_t known[TH_MAX_CARRIERS];
+static int nknown;
+void th_scan_known(const th_carrier_t *list, int count) {
+    nknown = count > TH_MAX_CARRIERS ? TH_MAX_CARRIERS : count;
+    memcpy(known, list, sizeof(*list) * nknown);
+}
+
+/* Listens to one carrier for up to `tries` snapshots. 1: confirmed (two that
+ * agree), 0: nothing, -1: cancelled. fresh: the crystal was measured in this
+ * scan; until then every other snapshot searches the full range, because the
+ * saved value may be from a colder board, or wrong. */
+static int confirm(th_rx_state_t *rx, th_carrier_t *car, int tries, bool fresh, th_cancel_cb cancel, void *ctx) {
+    struct { int pci; float cfo, quality; bool tdd; } seen[8];
+    int nseen = 0, powers = 0, gain = rx->gain;
+    float power = 0;
+    int result = 0;
+    for (int burst = 0; burst < (nseen ? tries + 28 : tries) && !result; burst++) {
+        if (cancel && cancel(ctx)) { result = -1; break; }
+        th_level_t lv;
+        th_cell_t cell;
+        bool found, wide = !fresh && (burst & 1);
+        if (!(wide ? th_measure_wide(car->mhz, rx, &lv, &cell, &found)
+                   : th_measure(car->mhz, rx, 0, &lv, &cell, &found))) continue;
+        if (gain == rx->gain && powers < 3) {   /* levels: at the floor's gain only */
+            power += lv.power_db;
+            powers++;
+        }
+        /* One strong band sets the sweep's gain. Give this carrier its own. */
+        if (powers >= 3) {
+            int want = lv.peak >= 480 ? gain - 6 : lv.peak < 60 ? gain + 6 : gain;
+            if (want != gain && want >= 0 && want <= th_radio_gain_max()) th_radio_set_gain(gain = want);
+        }
+        if (!found) continue;
+        for (int k = 0; k < nseen; k++) {
+            if (seen[k].pci != cell.pci || seen[k].tdd != cell.tdd || fabsf(seen[k].cfo - cell.cfo_hz) > 5500 ||
+                (seen[k].quality < 0.40f && cell.sss_quality < 0.40f)) continue;
+            car->pci = cell.pci;
+            car->pcis_seen = 1;
+            car->tdd = cell.tdd;
+            car->snr_db = cell.snr_db;
+            rx->xtal_ppb = (cell.cfo_hz + seen[k].cfo) * 500.0f / car->mhz;
+            rx->xtal_known = true;
+            result = 1;
+            break;
+        }
+        if (nseen < 8) {
+            seen[nseen].pci = cell.pci;
+            seen[nseen].cfo = cell.cfo_hz;
+            seen[nseen].quality = cell.sss_quality;
+            seen[nseen++].tdd = cell.tdd;
+        }
+    }
+    if (gain != rx->gain) th_radio_set_gain(rx->gain);
+    car->level_db = (powers ? power / powers : 0) - rx->floor_db;
+    return result;
+}
+
+static int verify(th_rx_state_t *rx, const guess_t *guess, int ng, th_carrier_t *carriers, th_scan_cb progress,
+                  th_cancel_cb cancel, void *ctx) {
+    struct { float mhz, width; bool known, failed; } todo[TH_MAX_CARRIERS + MAX_GUESSES];
+    int n = 0, nc = 0, first = 0;
+    for (int i = 0; i < nknown; i++) {
+        todo[n].mhz = known[i].mhz;
+        todo[n].width = known[i].width_mhz;
+        todo[n].known = true;
+        todo[n++].failed = false;
+    }
+    for (int i = 0; i < ng; i++) {
+        float mhz = roundf(guess[i].mhz * 10) / 10;
+        bool dup = false;
+        for (int k = 0; k < nknown; k++) dup |= fabsf(known[k].mhz - mhz) < 0.05f;
+        if (dup) continue;
+        todo[n].mhz = mhz;
+        todo[n].width = guess[i].width;
+        todo[n].known = todo[n].failed = false;
+        n++;
+    }
+    bool fresh = false;
+    th_scan_progress_t pr = {.phase = "verify", .steps = n};
+    /* The first cell pins down the crystal, which makes weak ones easier to
+     * hear: then go back once over those that failed before it. */
+    for (int pass = 0; pass < 2; pass++) {
+        int end = pass ? first : n;
+        for (int i = 0; i < end && nc < TH_MAX_CARRIERS; i++) {
+            if (pass && !todo[i].failed) continue;
+            bool dup = false;
+            for (int c = 0; c < nc; c++) dup |= fabsf(carriers[c].mhz - todo[i].mhz) < 1.0f;
+            if (dup) continue;
+            pr.step = pass ? n - 1 : i;
+            pr.mhz = todo[i].mhz;
+            pr.found = nc;
+            if (progress) progress(&pr, ctx);
+            th_carrier_t car = {.mhz = todo[i].mhz, .width_mhz = todo[i].width, .pci = -1,
+                                .band = th_band_name(todo[i].mhz)};
+            int r = confirm(rx, &car, todo[i].known ? 48 : 24, fresh, cancel, ctx);
+            if (r < 0) return nc;
+            todo[i].failed = !r;
+            if (!r) continue;
+            carriers[nc++] = car;
+            if (!fresh) first = i;
+            fresh = true;
+        }
+        if (!fresh) break;
+    }
+    return nc;
+}
+#endif
+
 int th_scan(th_rx_state_t *rx, th_carrier_t *carriers, th_scan_cb progress, th_cancel_cb cancel, void *ctx) {
     if (!fft_ready) fft_init();
     /* pano: dB x 10, 62.5 kHz bins, all bands */
@@ -217,6 +343,12 @@ int th_scan(th_rx_state_t *rx, th_carrier_t *carriers, th_scan_cb progress, th_c
                 if (!spectrum(lo, spec, &peak)) continue;
                 /* A transient spike should not reduce gain for every band. */
                 if (peak >= 500 && !spectrum(lo, spec, &peak)) continue;
+#ifdef TH_CYD
+                /* Wi-Fi next door comes in bursts too: only a signal that is
+                 * always there may turn the gain down for every band. */
+                for (int again = 0; again < 6 && peak >= 500; again++)
+                    if (!spectrum(lo, spec, &peak)) break;
+#endif
                 if (peak > maxpeak) maxpeak = peak;
                 if (peak >= 500 && rx->gain > 8 && attempt < 4) { clipped = true; break; }
                 /* Never subtract rounded GHz floats and floor to a bin. */
@@ -314,6 +446,9 @@ int th_scan(th_rx_state_t *rx, th_carrier_t *carriers, th_scan_cb progress, th_c
     rx->floor_db = reference / refs;
 
     /* Confirm each guess by decoding its sync signals. */
+#ifdef TH_CYD
+    int nc = verify(rx, guess, ng, carriers, progress, cancel, ctx);
+#else
     int nc = 0;
     pr.phase = "verify";
     pr.steps = ng;
@@ -374,6 +509,7 @@ int th_scan(th_rx_state_t *rx, th_carrier_t *carriers, th_scan_cb progress, th_c
             if (fabsf(carriers[c].mhz - car.mhz) < 0.15f) dup2 = true;
         if (!dup2 && nc < TH_MAX_CARRIERS) carriers[nc++] = car;
     }
+#endif
     /* Strongest first. */
     for (int i = 1; i < nc; i++)
         for (int j = i; j > 0 && carriers[j].level_db > carriers[j - 1].level_db; j--) {

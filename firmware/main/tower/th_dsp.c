@@ -257,6 +257,25 @@ bool th_detect(const th_cs16 *y, int n, float cfo_center, float cfo_span, float 
             cand_t hit = locked_pss(y, m, u, cfo_center, t);
             ref[nref++] = hit;
             if (hit.metric > top) top = hit.metric;
+#ifdef TH_CYD
+            /* The crystal drifts as the board warms up. 3 kHz off already
+             * turns the SSS a quarter circle against the PSS and hides the
+             * cell, so also try the offset this PSS itself shows. */
+            int64_t c[NSEG][2];
+            rotated(u, cfo_center, t);
+            corr_segments(y + hit.pos, t, c);
+            float sre = 0, sim = 0;
+            for (int s = 0; s + 1 < NSEG; s++) {
+                float ar = c[s + 1][0], ai = c[s + 1][1], br = c[s][0], bi = c[s][1];
+                sre += ar * br + ai * bi;
+                sim += ai * br - ar * bi;
+            }
+            float off = atan2f(sim, sre) / (2 * PI_F * (133.0f / NSEG) / TH_FS);
+            if (fabsf(off) > 300 && fabsf(off) < 8500) {
+                hit.cfo += off;
+                ref[nref++] = hit;
+            }
+#endif
         }
     } else {
     /* Stage 1: 8 segments of ~8 us, combined non-coherently, tolerate about

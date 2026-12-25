@@ -15,25 +15,30 @@
 #include "nvs.h"
 
 #define HOLD_MS 700
+#define LONG_MS 5000
 
 uint16_t *hw_buf;
 static QueueHandle_t events;
 
 /* One event per press: a touch after two good readings, a BOOT tap on
- * release, a BOOT hold after HOLD_MS. */
+ * release, a BOOT hold after HOLD_MS, a long one after LONG_MS. */
 static void input_task(void *arg) {
     (void)arg;
     int64_t down = 0;
-    bool held = false, touched = false;
+    bool held = false, very = false, touched = false;
     int good = 0, bad = 0;
     for (;;) {
         vTaskDelay(pdMS_TO_TICKS(HW_TOUCH_CAL ? 10 : 20));
         int64_t now = esp_timer_get_time() / 1000;
         bool pressed = gpio_get_level(PIN_BOOT) == 0;
-        if (pressed && !down) { down = now; held = false; }
+        if (pressed && !down) { down = now; held = very = false; }
         if (pressed && !held && now - down >= HOLD_MS) {
             xQueueSend(events, (&(hw_event_t){.type = EV_HOLD}), 0);
             held = true;
+        }
+        if (pressed && !very && now - down >= LONG_MS) {
+            xQueueSend(events, (&(hw_event_t){.type = EV_LONG}), 0);
+            very = true;
         }
         if (!pressed && down) {
             if (!held && now - down >= 30) xQueueSend(events, (&(hw_event_t){.type = EV_TAP}), 0);

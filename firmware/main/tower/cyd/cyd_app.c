@@ -6,7 +6,8 @@
  * SCAN   sweep the bands again
  * SETUP  touch calibration and display options
  *
- * The BOOT button works too: tap = next carrier, hold = rescan.
+ * The BOOT button works too: tap = next carrier, hold = rescan, hold for
+ * five seconds = touch calibration.
  * The radio, sweep and LTE detector are shared with the ESP32-C6 version
  * (th_scan.c, th_dsp.c). Receive only: nothing in this app transmits.
  */
@@ -37,6 +38,7 @@ static const char *const tab_name[NSCREENS] = {"HUNT", "LIST", "BANDS", "SCAN", 
 /* --- state --------------------------------------------------------------- */
 static th_rx_state_t rx;
 static int scan_gain;           /* the gain rx.floor_db was measured at */
+static int start_gain;          /* where every scan starts */
 static th_carrier_t carriers[TH_MAX_CARRIERS];
 static int ncar, cur;
 static screen_t screen = SCR_SCAN;
@@ -136,6 +138,7 @@ static action_t next_action(void) {
     if (!hw_event(&e)) return a;
     if (e.type == EV_TAP) a.type = ACT_NEXT;
     if (e.type == EV_HOLD) a.type = ACT_RESCAN;
+    if (e.type == EV_LONG && HW_TOUCH_CAL) pending_cal = leave = true;
     if (e.type == EV_TOUCH && cfg.cal_ok) {
         float x = cfg.cal[0] * e.x + cfg.cal[1] * e.y + cfg.cal[2];
         float y = cfg.cal[3] * e.x + cfg.cal[4] * e.y + cfg.cal[5];
@@ -201,6 +204,9 @@ static void no_carriers(void) {
     ui_text(S(10), BODY_Y + S(20), FONT_MEDIUM, C_AMBER, C_BLACK, 0, "No LTE found");
     ui_text(S(10), BODY_Y + S(56), FONT_SMALL, C_WHITE, C_BLACK, 0, "Try a window, or outside.");
     ui_text(S(10), BODY_Y + S(76), FONT_SMALL, C_DIM, C_BLACK, 0, "Then tap SCAN.");
+    ui_text(S(10), BODY_Y + S(112), FONT_SMALL, C_DIM, C_BLACK, 0, "gain %d  noise %.0f dB", rx.gain, rx.floor_db);
+    ui_text(S(10), BODY_Y + S(130), FONT_SMALL, th_capture_errors ? C_AMBER : C_DIM, C_BLACK, 0,
+            "radio errors %u of %u", th_capture_errors, th_captures);
     tabs();
 }
 
@@ -294,11 +300,14 @@ static void calibrate(void) {
         ui_text(S(40), S(108), FONT_SMALL, C_WHITE, C_BLACK, 0,
                 attempt ? "That was off. Once more:" : "Tap each cross as it shows");
         ui_text(S(40), S(128), FONT_SMALL, C_DIM, C_BLACK, 0, "BOOT button: skip");
+        /* USB pulls the BOOT line about as it connects: no skipping yet. */
+        hw_event_t e;
+        hw_sleep_ms(1000);
+        while (hw_event(&e)) {}
         float u[4], v[4];
         for (int i = 0; i < 4; i++) {
             cross(tx[i], ty[i], C_AMBER);
             int64_t deadline = hw_us() + 60000000;
-            hw_event_t e;
             do {
                 hw_sleep_ms(10);
                 if (!hw_event(&e)) e.type = EV_NONE;
@@ -395,8 +404,11 @@ static bool scan_cancel(void *ctx) {
 static void do_scan(void) {
     static th_carrier_t fresh[TH_MAX_CARRIERS];
     th_rx_state_t before = rx;
-    bool had_xtal = rx.xtal_known;
-    if (scan_gain) rx.gain = scan_gain;
+    /* Start each scan the same way: what the last one ended with (a gain
+     * turned down by a passing burst) must not carry over. */
+    rx.gain = start_gain;
+    th_captures = th_capture_errors = 0;
+    th_scan_known(carriers, ncar);
     scan_found = 0;
     scan_phase = NULL;
     scan_hunt_now = false;
@@ -404,7 +416,7 @@ static void do_scan(void) {
     memset(fresh, 0, sizeof(fresh));
     logf_line("{\"event\":\"scan_start\"}");
     int n = th_scan(&rx, fresh, scan_progress, scan_cancel, NULL);
-    if (rx.xtal_known && !had_xtal) xtal_save();
+    if (n && (!before.xtal_known || fabsf(rx.xtal_ppb - before.xtal_ppb) > 200)) xtal_save();
     if (n || rx.floor_db != before.floor_db) {
         scan_gain = rx.gain;    /* the sweep finished: levels use its floor */
         memcpy(carriers, fresh, sizeof(carriers));
@@ -419,8 +431,8 @@ static void do_scan(void) {
                   "\"level_db\":%.1f,\"snr_db\":%.1f,\"width_mhz\":%.1f}",
                   carriers[i].mhz, carriers[i].band, carriers[i].pci, carriers[i].pcis_seen, carriers[i].tdd,
                   carriers[i].level_db, carriers[i].snr_db, carriers[i].width_mhz);
-    logf_line("{\"event\":\"scan_done\",\"carriers\":%d,\"xtal_ppb\":%.0f,\"gain\":%d,\"floor_db\":%.1f}", ncar,
-              rx.xtal_ppb, rx.gain, rx.floor_db);
+    logf_line("{\"event\":\"scan_done\",\"carriers\":%d,\"xtal_ppb\":%.0f,\"gain\":%d,\"floor_db\":%.1f,"
+              "\"captures\":%u,\"errors\":%u}", ncar, rx.xtal_ppb, rx.gain, rx.floor_db, th_captures, th_capture_errors);
     if (!leave) screen = scan_hunt_now || ncar == 1 ? SCR_HUNT : SCR_LIST;
 }
 
@@ -508,6 +520,7 @@ static void hunt(void) {
     int64_t last_cell = hw_us(), column = hw_us();
     th_cell_t candidate = {.pci = -1};
     int64_t candidate_time = 0;
+    unsigned turn = 0;
     while (!leave) {
         if (service_host()) hunt_static();
         if (leave) return;
@@ -525,7 +538,10 @@ static void hunt(void) {
         th_level_t lv;
         th_cell_t cell;
         bool found;
-        if (!th_measure(c->mhz, &rx, 0, &lv, &cell, &found)) continue;
+        /* No ID for a while: the crystal may have drifted, so look wider. */
+        bool wide = hw_us() - last_cell > 5000000 && (++turn & 1);
+        if (!(wide ? th_measure_wide(c->mhz, &rx, &lv, &cell, &found) : th_measure(c->mhz, &rx, 0, &lv, &cell, &found)))
+            continue;
         float level = lv.power_db + gain_ofs - rx.floor_db;
 
         /* Auto-range: step the gain to keep the ADC out of clipping and away
@@ -556,11 +572,6 @@ static void hunt(void) {
                     fabsf(candidate.cfo_hz - cell.cfo_hz) <= 5500 &&
                     (candidate.sss_quality >= 0.40f || cell.sss_quality >= 0.40f)) {
                     if (npcis < 8) pcis[npcis++] = cell.pci;
-                    if (!rx.xtal_known) {
-                        rx.xtal_ppb = (candidate.cfo_hz + cell.cfo_hz) * 500.0f / c->mhz;
-                        rx.xtal_known = true;
-                        xtal_save();
-                    }
                 } else {
                     candidate = cell;
                     candidate_time = now;
@@ -569,6 +580,10 @@ static void hunt(void) {
             }
         }
         if (found) {
+            /* Follow the crystal as the board warms up. */
+            float ppb = cell.cfo_hz * 1000.0f / c->mhz;
+            rx.xtal_ppb = wide || !rx.xtal_known ? ppb : rx.xtal_ppb + 0.2f * (ppb - rx.xtal_ppb);
+            rx.xtal_known = true;
             last_pci = c->pci = cell.pci;
             snr = c->snr_db = cell.snr_db;
             tdd = c->tdd = cell.tdd;
@@ -755,7 +770,6 @@ static void splash(void) {
     ui_text(S(14), S(50), FONT_MEDIUM, C_GREEN, C_BLACK, 0, "TOWER HUNTER");
     ui_text(S(14), S(82), FONT_SMALL, C_WHITE, C_BLACK, 0, "LTE cell finder, receive only");
     ui_text(S(14), S(102), FONT_SMALL, C_DIM, C_BLACK, 0, "CYD version " CYD_VERSION);
-    if (HW_TOUCH_CAL && cfg.cal_ok) ui_text(S(14), S(150), FONT_SMALL, C_DIM, C_BLACK, 0, "BOOT button now: redo touch setup");
 }
 
 void tower_hunter_run(void (*stock)(char *line)) {
@@ -773,14 +787,12 @@ void tower_hunter_run(void (*stock)(char *line)) {
     splash();
     th_dsp_init();
     xtal_load();
-    rx.gain = th_radio_gain_max() > 0 ? th_radio_gain_max() - 10 : 40;
+    rx.gain = start_gain = th_radio_gain_max() > 0 ? th_radio_gain_max() - 10 : 40;
     th_radio_set_bandwidth(12);
     th_radio_set_gain(rx.gain);
-    int64_t until = hw_us() + 2000000;
-    while (hw_us() < until && !pending_cal) {
-        if (next_action().type == ACT_NEXT) pending_cal = true;
-        hw_sleep_ms(10);
-    }
+    hw_sleep_ms(2000);
+    hw_event_t early;           /* a USB cable going in looks like the BOOT button */
+    while (hw_event(&early)) {}
     if (!cfg.cal_ok) pending_cal = true;
     for (;;) {
         leave = false;

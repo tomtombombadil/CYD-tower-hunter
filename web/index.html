@@ -210,7 +210,7 @@
       <li><strong>Use Chrome or Edge on a computer.</strong> Firefox, Safari and phones can't reach USB devices.</li>
       <li><strong>Plug the board into the computer</strong> with a USB cable that carries data (some cables only charge).</li>
       <li><strong>Pick your board below and click Install.</strong> Choose the serial port that appears. None on Windows? Install the <a href="https://www.wch-ic.com/downloads/CH341SER_EXE.html" target="_blank" rel="noopener">CH340 USB driver</a> and try again.</li>
-      <li><strong>Wait for "Installation complete",</strong> then press the board's reset button.</li>
+      <li><strong>Wait for "Installation complete",</strong> then press the board's reset button. When updating, leave "Erase device" unticked to keep your touch setup and settings.</li>
     </ol>
 
     <div class="flash">
@@ -253,7 +253,7 @@
   <ul class="after">
     <li><strong>Blank or garbled screen on a 2.8" board:</strong> it has the other display driver. Install the other 2.8" version.</li>
     <li><strong>Colors look like a negative, or red and blue are swapped:</strong> fix it in Setup. The board remembers.</li>
-    <li><strong>Taps land in the wrong place:</strong> Setup, then Calibrate touch. Can't reach it? Press BOOT while the title screen shows, just after the start.</li>
+    <li><strong>Taps land in the wrong place:</strong> Setup, then Calibrate touch. Can't reach it? Hold the BOOT button for five seconds.</li>
     <li><strong>The ESP32-S3 4.0" board won't start installing:</strong> hold BOOT, tap RESET, let go of BOOT, and click Install again.</li>
     <li><strong>It sees signals in Bands but never confirms a cell,</strong> even at a window: turn on "Mirror the radio (I/Q)" in Setup, scan again, and please <a href="https://github.com/tomtombombadil/CYD-tower-hunter/issues">tell us</a>.</li>
   </ul>

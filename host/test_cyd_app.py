@@ -24,7 +24,7 @@ INPUT = ct.CFUNCTYPE(ct.c_int, ct.POINTER(ct.c_int), ct.POINTER(ct.c_int))
 TEXT = ct.CFUNCTYPE(None, ct.c_char_p)
 CELLS = [(2132.5, 214, 60), (1975.0, 37, 34), (2165.0, 88, 22), (2355.0, 301, 14)]   # MHz, PCI, strength
 CFO_PPM = 4.0
-TAP, HOLD, TOUCH = 1, 2, 3
+TAP, HOLD, TOUCH, LONG = 1, 2, 3, 4
 
 
 class Radio:
@@ -134,7 +134,7 @@ class Board:
 
 def full_tour(b):
     m = (24 * b.w // 320)
-    yield 2.5
+    yield 4
     for x, y in ((m, m), (b.w - m, m), (m, b.h - m), (b.w - m, b.h - m)) if b.cal else ():
         b.shot("calibrate")
         yield TOUCH, x, y
@@ -236,7 +236,7 @@ def no_signal(b):
     global CELLS
     keep, CELLS = CELLS, []
     try:
-        yield 2.5
+        yield 4
         if b.cal:
             yield TAP, 0, 0                     # skip calibration
         while not any(isinstance(d, dict) and d.get("event") == "scan_done" for d in b.log):
@@ -248,6 +248,104 @@ def no_signal(b):
         CELLS = keep
 
 
+def rescans(b, scans, change=lambda k: None):
+    """A script that scans again and again; change(k) alters the world after scan k."""
+    b.found = []
+
+    def script(b):
+        yield 4
+        if b.cal:
+            yield TAP, 0, 0
+        for k in range(scans):
+            n = len(b.log)
+            done = []
+            while not done:
+                yield 1
+                done = [d for d in b.log[n:] if isinstance(d, dict) and d.get("event") == "scan_done"]
+            b.found.append(done[0]["carriers"])
+            change(k)
+            yield HOLD, 0, 0
+    b.run(script)
+    return b.found
+
+
+def test_rescans():
+    """The same towers must be found every time (Tom, 2026-12-25: 6, then 5, then none)."""
+    global CFO_PPM, CELLS
+    build = "28_ST7789"
+    keep = CFO_PPM, CELLS
+
+    def warm(k):
+        global CFO_PPM
+        CFO_PPM = keep[0] + 1.5 * (k + 1)
+    try:
+        got = rescans(Board(build, None), 5, warm)
+        print("  crystal warming 1.5 ppm a scan:", got)
+        assert got == [4] * 5, got
+
+        def jump(k):
+            global CFO_PPM
+            CFO_PPM = -14.0 if k % 2 == 0 else 12.0
+        CFO_PPM = 12.0
+        got = rescans(Board(build, None), 4, jump)
+        print("  saved crystal value badly wrong:", got)
+        assert got == [4] * 4, got
+        CFO_PPM = keep[0]
+
+        b = Board(build, None)              # bursts of Wi-Fi that overload the receiver
+        plain, rng = b.radio.fill, np.random.default_rng(3)
+
+        def wifi(lo, n, dest):
+            plain(lo, n, dest)
+            if 2340 < lo < 2520 and n == 4096 and rng.random() < 0.6:
+                np.ctypeslib.as_array(dest, shape=(n,))[1000:3000] = 511 | (511 << 10)
+        b.radio.fill = wifi
+        got = rescans(b, 4)
+        print("  Wi-Fi bursts:", got)
+        assert got == [4] * 4, got
+
+        def gone(k):                        # towers known from the last scan, now only noise
+            global CELLS
+            CELLS = []
+        got = rescans(Board(build, None), 12, gone)
+        print("  then nothing but noise:", got)
+        assert got == [4] + [0] * 11, got
+    finally:
+        CFO_PPM, CELLS = keep
+
+
+def test_calibration_kept():
+    b = Board("28_ST7789", None)
+    m = 24
+
+    def started(b):
+        return any(isinstance(d, dict) and d.get("event") == "scan_start" for d in b.log)
+
+    def first(b):
+        yield 0.5
+        yield TAP, 0, 0                         # USB connecting must not skip it
+        yield 4
+        assert not started(b), "the first start must ask for calibration"
+        for x, y in ((m, m), (b.w - m, m), (m, b.h - m), (b.w - m, b.h - m)):
+            yield TOUCH, x, y
+        yield 2
+        assert started(b)
+
+    def second(b):
+        b.log.clear()
+        yield 0.5
+        yield TAP, 0, 0                         # ... nor start it again
+        yield 4
+        assert started(b), "a saved calibration must be used"
+        yield LONG, 0, 0                        # five seconds on BOOT asks for it
+        yield 3
+        n = len(b.log)
+        yield 5
+        assert len(b.log) == n, "calibration should be on the screen"
+    b.run(first)
+    b.run(second)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--shots", type=pathlib.Path)
@@ -257,6 +355,11 @@ def main():
         Board(build, a.shots).run(full_tour)
         Board(build, a.shots).run(no_signal)
         print("  ok")
+    test_calibration_kept()
+    print("calibration kept ok")
+    print("rescans")
+    test_rescans()
+    print("  ok")
 
 
 if __name__ == "__main__":
