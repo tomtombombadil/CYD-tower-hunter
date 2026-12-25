@@ -5,7 +5,11 @@
 
 #include "th_dsp.h"
 
+#ifdef TH_CYD
+#define TH_MAX_CARRIERS 32
+#else
 #define TH_MAX_CARRIERS 12
+#endif
 #define TH_QUIET 7          /* places where the noise is measured */
 
 typedef struct {

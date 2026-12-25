@@ -348,6 +348,19 @@ def test_levels():
         print(f"  {name}: levels", sorted(round(x) for _, x in got[:4]))
 
 
+def test_many():
+    """More carriers than the list once held (12, which Tom's 5.0" reached)."""
+    global CELLS
+    keep = CELLS
+    CELLS = [(2115.0 + 10 * i, 30 + 31 * i, 20) for i in range(9)] + [(1935.0 + 10 * i, 5 + 29 * i, 20) for i in range(6)] + [(2355.0, 301, 20)]
+    try:
+        got = rescans(Board("28_ST7789", None), 3)
+    finally:
+        CELLS = keep
+    print("  16 carriers:", got)
+    assert min(got) >= 15, got
+
+
 def test_false_cells():
     """An ID must come back in step with its 5 ms period, not just come back."""
     b = Board("28_ST7789", None)
@@ -400,6 +413,7 @@ def main():
         print("  ok")
     print("levels")
     test_levels()
+    test_many()
     test_false_cells()
     test_calibration_kept()
     print("calibration kept ok")
