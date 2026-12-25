@@ -153,7 +153,12 @@ void lcd_init(void) {
     lcd_cmd(0x29, NULL, 0);     /* display on; the backlight is still off */
 }
 
-#else /* PANEL_RGB: 800x480, refreshed all the time from a frame buffer in PSRAM */
+#else /* PANEL_RGB */
+/* 800x480 with no memory of its own: the S3 must send every pixel, all the
+ * time, and a late one shifts the picture sideways. So the frame buffer in
+ * PSRAM goes out through two buffers in internal RAM, and core 1 does nothing
+ * but refill them. The radio and the app stay on core 0: PHY calibration
+ * holds its interrupts off for longer than the picture can wait. */
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_rgb.h"
 
@@ -169,9 +174,10 @@ void hw_panel_opts(const hw_panel_opts_t *o) {
     ESP_ERROR_CHECK(esp_lcd_panel_mirror(panel, turn, turn));
 }
 
-void lcd_init(void) {
-    hw_buf = heap_caps_malloc(HW_BUF_PX * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-    if (!hw_buf) abort();
+#define BOUNCE_LINES 16         /* 1 ms of picture each; divides UI_H */
+
+/* Runs on core 1: the driver's interrupts stay on the core that makes it. */
+static void panel_task(void *arg) {
     esp_lcd_rgb_panel_config_t cfg = {
         .clk_src = LCD_CLK_SRC_DEFAULT,
         .timings = {.pclk_hz = 13 * 1000 * 1000,
@@ -183,6 +189,7 @@ void lcd_init(void) {
         .in_color_format = LCD_COLOR_FMT_RGB565,
         .out_color_format = LCD_COLOR_FMT_RGB565,
         .num_fbs = 1,
+        .bounce_buffer_size_px = UI_W * BOUNCE_LINES,
         .hsync_gpio_num = 39, .vsync_gpio_num = 41, .de_gpio_num = 40, .pclk_gpio_num = 42, .disp_gpio_num = -1,
         .data_gpio_nums = {8, 3, 46, 9, 1,          /* B0-B4 */
                            5, 6, 7, 15, 16, 4,      /* G0-G5 */
@@ -192,5 +199,14 @@ void lcd_init(void) {
     ESP_ERROR_CHECK(esp_lcd_new_rgb_panel(&cfg, &panel));
     ESP_ERROR_CHECK(esp_lcd_panel_reset(panel));
     ESP_ERROR_CHECK(esp_lcd_panel_init(panel));
+    xTaskNotifyGive((TaskHandle_t)arg);
+    vTaskDelete(NULL);
+}
+
+void lcd_init(void) {
+    hw_buf = heap_caps_malloc(HW_BUF_PX * 2, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+    if (!hw_buf) abort();
+    if (xTaskCreatePinnedToCore(panel_task, "panel", 4096, xTaskGetCurrentTaskHandle(), 5, NULL, 1) != pdPASS) abort();
+    ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
 }
 #endif

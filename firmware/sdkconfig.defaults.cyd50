@@ -4,8 +4,11 @@ CONFIG_SPIRAM=y
 CONFIG_SPIRAM_MODE_OCT=y
 CONFIG_SPIRAM_SPEED_80M=y
 CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
-# Saving a setting pauses the PSRAM: resync the picture every frame.
-CONFIG_LCD_RGB_RESTART_IN_VSYNC=y
+# Run the code from PSRAM too, so saving a setting in flash doesn't stop the
+# caches the picture is read through.
+CONFIG_SPIRAM_XIP_FROM_PSRAM=y
+# Core 1 feeds the display and nothing else (cyd_lcd.c).
+# CONFIG_FREERTOS_UNICORE is not set
 # The USB pins are the touch chip's; serial goes through the CH340 on UART0.
 CONFIG_ESP_CONSOLE_UART_DEFAULT=y
 # CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG is not set

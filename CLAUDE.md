@@ -9,6 +9,7 @@ A port of jcpsimmons/tower-hunter (ESP32-C6) to ESP32 and ESP32-S3 CYD boards. R
 - Boards, names and flasher texts: `firmware/cyd-boards.json`, the single source for CI and the flasher. `"tested": false` until Tom has run this firmware on that board.
 - Pins and panel settings come from Tom's CYD-GoldBoxGameEngine, where they are confirmed on hardware.
 - 5.0" S3 board: the USB pins are the touch chip's I2C, so serial is UART0 only (`CYD_UART_ONLY`); its RGB panel has no controller, so no colour options.
+  v0.2.0's picture jumped sideways badly on Tom's board (fed straight from PSRAM, resynced every frame from core 0). Since v0.2.1 core 1 only refills the panel's bounce buffers in internal RAM, and the code runs from PSRAM (`SPIRAM_XIP_FROM_PSRAM`). Keep the radio and app on core 0 and everything else off core 1; don't turn `LCD_RGB_RESTART_IN_VSYNC` back on.
 - QEMU runs the ESP32 build's display, but doesn't model the S3's SPI2 or LCD_CAM: stub the display there.
 - Tested on hardware by Tom: 3.5" ST7796 (2026-12-25, v0.1.0).
 - Version: the `VERSION` file. Bump it with each firmware change that Tom will flash. Every push to main redeploys the flasher.

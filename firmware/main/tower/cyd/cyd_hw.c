@@ -80,7 +80,7 @@ void hw_init(const hw_panel_opts_t *opts) {
     touch_init();
     gpio_set_level(PIN_LCD_BL, 1);
     events = xQueueCreate(8, sizeof(hw_event_t));
-    xTaskCreate(input_task, "input", 3072, NULL, 5, NULL);
+    xTaskCreatePinnedToCore(input_task, "input", 3072, NULL, 5, NULL, 0);
 }
 
 /* --- time, storage, serial ------------------------------------------------- */
