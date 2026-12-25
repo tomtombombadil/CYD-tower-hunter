@@ -69,7 +69,7 @@ Repeated scans in one place should find the same carriers. A weak one at the edg
 
 ### Limits
 
-- Levels are relative to the board's own noise floor. Compare readings from the same board only.
+- Levels are dB above the board's own noise, not dBm. Two boards side by side should read within a few dB; a steady difference is a real one in the antenna or receiver.
 - It can't reach the low bands (600, 700, 850 MHz). In the US it sees mostly bands 4/66 and 2/25.
 - 5G-only carriers show up in Bands but don't decode.
 - The antenna is made for 2.4 GHz Wi-Fi, so expect the best results at a window or outside.

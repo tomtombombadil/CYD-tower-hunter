@@ -33,6 +33,9 @@ typedef struct {
     float floor_db;     /* decimated-band noise power at that gain */
     float xtal_ppb;     /* crystal error learned from the first cell */
     bool xtal_known;
+#ifdef TH_CYD
+    float floors[4];    /* noise power in each band, at that gain */
+#endif
 } th_rx_state_t;
 
 /* One burst on `mhz` (carrier centre, any 100 kHz step): capture, decimate,
@@ -44,6 +47,8 @@ bool th_measure(float mhz, th_rx_state_t *rx, float cfo_span, th_level_t *level,
 #ifdef TH_CYD
 /* Carriers to check first, and longest: the last scan's. */
 void th_scan_known(const th_carrier_t *list, int count);
+float th_floor(const th_rx_state_t *rx, float mhz); /* the noise near mhz */
+extern bool th_scan_swept;  /* the last scan got past the sweep: rx is new */
 extern unsigned th_captures, th_capture_errors; /* since the last scan began */
 /* th_measure with the full crystal search, whatever is known already. */
 bool th_measure_wide(float mhz, th_rx_state_t *rx, th_level_t *level, th_cell_t *cell, bool *found);

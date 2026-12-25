@@ -59,7 +59,11 @@ static int32_t *fre, *fim;
 static int16_t *pano, *sorted;
 static th_cs16 *ybuf;
 #define PANO_BINS (360 * BINS_PER_MHZ)
+#ifdef TH_CYD
+#define MAX_GUESSES 40
+#else
 #define MAX_GUESSES 24
+#endif
 
 static void fft_init(void) {
     for (int i = 0; i < NFFT / 2; i++) {
@@ -203,6 +207,69 @@ bool th_measure_wide(float mhz, th_rx_state_t *rx, th_level_t *level, th_cell_t 
     return th_measure(mhz, &open, 0, level, cell, found);
 }
 
+/* Where to hear nothing but the receiver's own noise, for each band: gaps in
+ * the US allocations (space and telemetry links), on the band's side of the
+ * 2210 MHz change of local oscillator. */
+static const int16_t quiet[NBANDS][4] = {
+    {2060, 2075, 2090, 2203},   /* B4/66 */
+    {2030, 2045, 2060, 2075},   /* B2/25 */
+    {2225, 2245, 2265, 2375},   /* B30 */
+    {2245, 2265, 2375, 2385},   /* B41 */
+};
+bool th_scan_swept;
+
+/* The lowest of several readings, so a burst in some of them doesn't count. */
+static float quietest(th_rx_state_t *rx, float mhz, float best) {
+    for (int k = 0; k < 3; k++) {
+        th_level_t lv;
+        bool f;
+        if (th_measure(mhz, rx, 0, &lv, NULL, &f) && lv.power_db < best) best = lv.power_db;
+    }
+    return best;
+}
+
+/* Chips and boards need different gain for the same result. Pick the index
+ * that puts the receiver's own noise at a fixed, small level: clear of the
+ * converter's rounding (about -12 dB here), with the most room above it. */
+#define NOISE_DB 0.0f
+static void choose_gain(th_rx_state_t *rx) {
+    int max = th_radio_gain_max();
+    if (max < 20) return;
+    for (int round = 0; round < 8; round++) {
+        th_radio_set_gain(rx->gain);
+        float noise = 1e9f;
+        for (int i = 0; i < 4; i++) noise = quietest(rx, quiet[0][i], noise);
+        if (noise > 1e8f) return;       /* no captures at all */
+        float off = NOISE_DB - noise;
+        if (fabsf(off) <= 1.5f) return;
+        int step = (int)lroundf(off > 10 ? 10 : off < -10 ? -10 : off), gain = rx->gain + step;
+        gain = gain < 10 ? 10 : gain > max ? max : gain;
+        if (gain == rx->gain) return;
+        rx->gain = gain;
+    }
+}
+
+static void measure_floors(th_rx_state_t *rx, float spot) {
+    th_radio_set_gain(rx->gain);
+    for (int b = 0; b < NBANDS; b++) {
+        float noise = 1e9f;
+        for (int i = 0; i < 4; i++) noise = quietest(rx, quiet[b][i], noise);
+        if (spot >= bands[b].start && spot <= bands[b].end) noise = quietest(rx, spot, noise);
+        rx->floors[b] = noise < 1e8f ? noise : 0;
+    }
+    rx->floor_db = rx->floors[0];
+}
+
+float th_floor(const th_rx_state_t *rx, float mhz) {
+    int best = 0;
+    float gap = 1e9f;
+    for (int b = 0; b < NBANDS; b++) {
+        float d = mhz < bands[b].start ? bands[b].start - mhz : mhz > bands[b].end ? mhz - bands[b].end : 0;
+        if (d < gap) { gap = d; best = b; }
+    }
+    return rx->floors[best];
+}
+
 static th_carrier_t known[TH_MAX_CARRIERS];
 static int nknown;
 void th_scan_known(const th_carrier_t *list, int count) {
@@ -256,7 +323,7 @@ static int confirm(th_rx_state_t *rx, th_carrier_t *car, int tries, bool fresh, 
         }
     }
     if (gain != rx->gain) th_radio_set_gain(rx->gain);
-    car->level_db = (powers ? power / powers : 0) - rx->floor_db;
+    car->level_db = (powers ? power / powers : 0) - th_floor(rx, car->mhz);
     return result;
 }
 
@@ -325,6 +392,10 @@ int th_scan(th_rx_state_t *rx, th_carrier_t *carriers, th_scan_cb progress, th_c
     band_off[NBANDS] = total;
     th_scan_progress_t pr = {.steps = steps, .phase = "sweep"};
 
+#ifdef TH_CYD
+    th_scan_swept = false;
+    choose_gain(rx);
+#endif
     /* Sweep at one fixed gain so the panorama is consistent; back off if
      * anything clips (a tower next door can). */
     for (int attempt = 0; attempt < 5; attempt++) {
@@ -344,10 +415,20 @@ int th_scan(th_rx_state_t *rx, th_carrier_t *carriers, th_scan_cb progress, th_c
                 /* A transient spike should not reduce gain for every band. */
                 if (peak >= 500 && !spectrum(lo, spec, &peak)) continue;
 #ifdef TH_CYD
-                /* Wi-Fi next door comes in bursts too: only a signal that is
-                 * always there may turn the gain down for every band. */
+                /* Wi-Fi comes in bursts: listen again. If something strong is
+                 * always there, take this one step at a lower gain (about 1 dB
+                 * an index) and leave every other carrier's reading alone. */
                 for (int again = 0; again < 6 && peak >= 500; again++)
                     if (!spectrum(lo, spec, &peak)) break;
+                int down = 0;
+                while (peak >= 500 && down < 30 && rx->gain - down >= 10) {
+                    down += 10;
+                    th_radio_set_gain(rx->gain - down);
+                    if (!spectrum(lo, spec, &peak)) break;
+                }
+                if (down) th_radio_set_gain(rx->gain);
+                for (int i = 0; i < 2 * KEEP; i++) spec[i] += down;
+                peak = 100;     /* dealt with: no gain change for the sweep */
 #endif
                 if (peak > maxpeak) maxpeak = peak;
                 if (peak >= 500 && rx->gain > 8 && attempt < 4) { clipped = true; break; }
@@ -415,6 +496,20 @@ int th_scan(th_rx_state_t *rx, th_carrier_t *carriers, th_scan_cb progress, th_c
                     propose(guess, &ng, mid - 0.1f, w, 1.5f);
                     propose(guess, &ng, mid + 0.1f, w, 1.5f);
                 } else {
+#ifdef TH_CYD
+                    /* A strong carrier's skirts, or two that touch, blur the
+                     * edges. Carriers sit on a 2.5 MHz grid: try the points
+                     * the middle and the edges are near. */
+                    float mid = (lo_mhz + hi_mhz) / 2, grid = roundf(mid / 2.5f) * 2.5f;
+                    if (fabsf(grid - mid) <= 0.8f) propose(guess, &ng, grid, w, 2.5f);
+                    for (int k = 0; k < 4; k++)
+                        if (std_w[k] < w + 1)
+                            for (int side = 0; side < 2; side++) {
+                                float at = side ? hi_mhz - std_w[k] / 2 : lo_mhz + std_w[k] / 2;
+                                grid = roundf(at / 2.5f) * 2.5f;
+                                if (fabsf(grid - at) <= 1.3f) propose(guess, &ng, grid, std_w[k], 1.4f);
+                            }
+#endif
                     for (int k = 0; k < 4; k++)
                         if (std_w[k] < w) {
                             propose(guess, &ng, lo_mhz + std_w[k] / 2, std_w[k], 0);
@@ -431,6 +526,10 @@ int th_scan(th_rx_state_t *rx, th_carrier_t *carriers, th_scan_cb progress, th_c
     for (int b = 0; b < NBANDS; b++)
         if (quiet_idx >= band_off[b] && quiet_idx < band_off[b + 1])
             quiet_mhz = bands[b].start + (quiet_idx - band_off[b]) / (float)BINS_PER_MHZ;
+#ifdef TH_CYD
+    measure_floors(rx, quiet_mhz);
+    th_scan_swept = true;
+#else
     if (!ng || !quiet_mhz) return 0;
     float reference = 0;
     int refs = 0;
@@ -444,6 +543,7 @@ int th_scan(th_rx_state_t *rx, th_carrier_t *carriers, th_scan_cb progress, th_c
     }
     if (!refs) return 0;
     rx->floor_db = reference / refs;
+#endif
 
     /* Confirm each guess by decoding its sync signals. */
 #ifdef TH_CYD

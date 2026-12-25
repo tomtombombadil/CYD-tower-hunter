@@ -32,11 +32,16 @@ class Radio:
         self.rng = np.random.default_rng(7)
         self.flip = flip
         self.scale = 1.0
+        self.gain = lambda: 69      # the index the app chose; 1 dB a step here
+        self.front_end = 0.0        # dB this board's receiver is hotter or colder
+        self.splatter = None        # (from MHz, to MHz, chance, dB): Wi-Fi bursts
         self.frames = {p: resample_poly(synth.lte_frame(p, np.random.default_rng(p)), 25, 24) for _, p, _ in CELLS}
 
     def fill(self, lo, n, dest):
         r = self.rng
-        x = 6 * (r.standard_normal(n) + 1j * r.standard_normal(n)) + 25      # noise and LO leak
+        x = 2.5 * (r.standard_normal(n) + 1j * r.standard_normal(n))        # noise
+        if self.splatter and self.splatter[0] <= lo <= self.splatter[1] and r.random() < self.splatter[2]:
+            x = x * 10 ** (self.splatter[3] / 20)
         t = np.arange(n) / 16
         for mhz, pci, amp in CELLS:
             df = mhz * (1 + CFO_PPM * 1e-6) - lo
@@ -46,6 +51,7 @@ class Radio:
             s = np.fft.fft(f.take(np.arange(n) + r.integers(len(f)), mode="wrap"))
             s[np.abs(np.fft.fftfreq(n) * 16 + df) >= 8] = 0
             x = x + self.scale * amp * np.fft.ifft(s) * np.exp(2j * np.pi * df * t)
+        x = x * 10 ** ((self.gain() - 69 + self.front_end) / 20) + 25       # LO leak
         i = np.clip(np.rint(x.real), -512, 511).astype(np.int32)
         q = np.clip(np.rint(x.imag if self.flip else -x.imag), -512, 511).astype(np.int32)
         np.ctypeslib.as_array(dest, shape=(n,))[:] = (i & 1023) | ((q & 1023) << 10)
@@ -61,6 +67,7 @@ class Board:
              *[str(TOWER / f) for f in ("cyd/cyd_app.c", "cyd/cyd_ui.c", "th_dsp.c", "th_scan.c")], "-lm", "-o", str(so)])
         self.lib = ct.CDLL(str(so))
         self.radio = Radio(flip)
+        self.radio.gain = lambda: ct.c_int.in_dll(self.lib, "sim_gain").value
         self.build, self.shots, self.log, self.n = build, shots, [], 0
         self.w = ct.c_int.in_dll(self.lib, "sim_w").value
         self.h = ct.c_int.in_dll(self.lib, "sim_h").value
@@ -314,6 +321,24 @@ def test_rescans():
         CFO_PPM, CELLS = keep
 
 
+def test_levels():
+    """Two boards side by side must agree, and a rescan must not move the levels
+    (Tom, 2026-12-25: 33 against 26, then -1 to -7 after a rescan)."""
+    want = {}
+    for name, setup in (("a board", {}), ("a deafer converter", {"front_end": -12.0}), ("a hotter one", {"front_end": 9.0}),
+                        ("Wi-Fi bursts", {"splatter": (2400, 2700, 0.5, 30)}),
+                        ("a strong transmitter nearby", {"splatter": (2495, 2510, 1.0, 48)})):
+        b = Board("28_ST7789", None)
+        for k, v in setup.items():
+            setattr(b.radio, k, v)
+        assert rescans(b, 3) == [4] * 3, (name, b.found)
+        got = [(d["mhz"], d["level_db"]) for d in b.log if isinstance(d, dict) and d.get("event") == "carrier"]
+        for mhz, level in got:
+            want.setdefault(round(mhz), level)
+            assert abs(level - want[round(mhz)]) < 2.5, (name, mhz, level, want)
+        print(f"  {name}: levels", sorted(round(x) for _, x in got[:4]))
+
+
 def test_calibration_kept():
     b = Board("28_ST7789", None)
     m = 24
@@ -355,6 +380,8 @@ def main():
         Board(build, a.shots).run(full_tour)
         Board(build, a.shots).run(no_signal)
         print("  ok")
+    print("levels")
+    test_levels()
     test_calibration_kept()
     print("calibration kept ok")
     print("rescans")

@@ -38,7 +38,7 @@ static const char *const tab_name[NSCREENS] = {"HUNT", "LIST", "BANDS", "SCAN", 
 /* --- state --------------------------------------------------------------- */
 static th_rx_state_t rx;
 static int scan_gain;           /* the gain rx.floor_db was measured at */
-static int start_gain;          /* where every scan starts */
+static int start_gain;          /* where every scan starts looking for its gain */
 static th_carrier_t carriers[TH_MAX_CARRIERS];
 static int ncar, cur;
 static screen_t screen = SCR_SCAN;
@@ -415,16 +415,18 @@ static void do_scan(void) {
     leave = false;
     memset(fresh, 0, sizeof(fresh));
     logf_line("{\"event\":\"scan_start\"}");
+    header(C_CYAN, "SCAN  measuring the noise");
+    clear_body();
+    scan_buttons();
     int n = th_scan(&rx, fresh, scan_progress, scan_cancel, NULL);
     if (n && (!before.xtal_known || fabsf(rx.xtal_ppb - before.xtal_ppb) > 200)) xtal_save();
-    if (n || rx.floor_db != before.floor_db) {
+    if (th_scan_swept) {
         scan_gain = rx.gain;    /* the sweep finished: levels use its floor */
         memcpy(carriers, fresh, sizeof(carriers));
         ncar = n;
         cur = 0;
     } else {                    /* cancelled during the sweep: keep the old list */
-        rx.gain = before.gain;
-        rx.floor_db = before.floor_db;
+        rx = before;
     }
     for (int i = 0; i < n; i++)
         logf_line("{\"event\":\"carrier\",\"mhz\":%.1f,\"band\":\"%s\",\"pci\":%d,\"pcis\":%d,\"tdd\":%d,"
@@ -432,7 +434,9 @@ static void do_scan(void) {
                   carriers[i].mhz, carriers[i].band, carriers[i].pci, carriers[i].pcis_seen, carriers[i].tdd,
                   carriers[i].level_db, carriers[i].snr_db, carriers[i].width_mhz);
     logf_line("{\"event\":\"scan_done\",\"carriers\":%d,\"xtal_ppb\":%.0f,\"gain\":%d,\"floor_db\":%.1f,"
-              "\"captures\":%u,\"errors\":%u}", ncar, rx.xtal_ppb, rx.gain, rx.floor_db, th_captures, th_capture_errors);
+              "\"floors\":[%.1f,%.1f,%.1f,%.1f],"
+              "\"captures\":%u,\"errors\":%u}", ncar, rx.xtal_ppb, rx.gain, rx.floor_db,
+              rx.floors[0], rx.floors[1], rx.floors[2], rx.floors[3], th_captures, th_capture_errors);
     if (!leave) screen = scan_hunt_now || ncar == 1 ? SCR_HUNT : SCR_LIST;
 }
 
@@ -512,7 +516,7 @@ static void hunt(void) {
     /* Start from the gain the noise floor was measured at. */
     if (scan_gain) rx.gain = scan_gain;
     th_radio_set_gain(rx.gain);
-    float gain_ofs = 0, ema = NAN, peak_level = -99, sum = 0;
+    float noise = th_floor(&rx, c->mhz), gain_ofs = 0, ema = NAN, peak_level = -99, sum = 0;
     int nsum = 0, pcis[8], npcis = 0, last_pci = c->pci;
     if (c->pci >= 0) pcis[npcis++] = c->pci;
     bool tdd = c->tdd;
@@ -542,7 +546,7 @@ static void hunt(void) {
         bool wide = hw_us() - last_cell > 5000000 && (++turn & 1);
         if (!(wide ? th_measure_wide(c->mhz, &rx, &lv, &cell, &found) : th_measure(c->mhz, &rx, 0, &lv, &cell, &found)))
             continue;
-        float level = lv.power_db + gain_ofs - rx.floor_db;
+        float level = lv.power_db + gain_ofs - noise;
 
         /* Auto-range: step the gain to keep the ADC out of clipping and away
          * from the bottom, and carry the level across the change. */
@@ -556,7 +560,7 @@ static void hunt(void) {
             th_level_t l2;
             bool f2;
             if (th_measure(c->mhz, &rx, 0, &l2, NULL, &f2)) {
-                gain_ofs = before - (l2.power_db - rx.floor_db);
+                gain_ofs = before - (l2.power_db - noise);
                 level = before;
             }
         }
@@ -654,7 +658,7 @@ static void list(void) {
         th_level_t lv;
         bool f;
         if (th_measure(carriers[i].mhz, &rx, 0, &lv, NULL, &f)) {
-            live[i] = 0.6f * live[i] + 0.4f * (lv.power_db - rx.floor_db);
+            live[i] = 0.6f * live[i] + 0.4f * (lv.power_db - th_floor(&rx, carriers[i].mhz));
             carriers[i].level_db = live[i];
             logf_line("{\"t\":%lld,\"mhz\":%.1f,\"level_db\":%.1f,\"power_db\":%.1f,\"gain\":%d,\"peak\":%d,\"pci\":-1}",
                       (long long)(hw_us() / 1000), carriers[i].mhz, live[i], lv.power_db, rx.gain, lv.peak);
@@ -753,10 +757,10 @@ static void setup(void) {
                         row[i].id == CALIBRATE ? "tap" : on[row[i].id] ? "on" : "off");
                 ui_fill(0, y + rh - 1, UI_W, 1, C_PANEL);
             }
-            char crystal[24] = "crystal ?";
-            if (rx.xtal_known) snprintf(crystal, sizeof(crystal), "crystal %+.1f ppm", rx.xtal_ppb / 1000);
-            ui_text(S(6), BODY_END - ui_font_h(FONT_SMALL), FONT_SMALL, C_DIM, C_BLACK, 0, "v%s  %s  %uK free",
-                    CYD_VERSION, crystal, hw_free_heap() / 1024);
+            /* What to compare between boards, or to report. */
+            ui_text(S(6), BODY_END - ui_font_h(FONT_SMALL), FONT_SMALL, C_DIM, C_BLACK, 0,
+                    "v%s g%d/%d n%.0f %.0f %.0f %.0f %+.1fppm", CYD_VERSION, scan_gain, th_radio_gain_max(),
+                    rx.floors[0], rx.floors[1], rx.floors[2], rx.floors[3], rx.xtal_ppb / 1000);
             tabs();
             redraw = false;
         }
