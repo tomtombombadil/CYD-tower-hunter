@@ -228,12 +228,12 @@
   </section>
 
   <h2 id="boards-h">Which board do I have?</h2>
-  <p>Check the text printed on the back. These are all original ESP32 boards; the ESP32-S3 and ESP32-C5 displays aren't supported.</p>
+  <p>Check the text printed on the back. The ESP32-C5 display isn't supported: its radio can't tune low enough.</p>
   <div class="boards" id="boards"><p class="loading">Loading boards…</p></div>
 
   <h2>First start</h2>
   <ol class="after">
-    <li><strong>Tap the four crosses</strong> to set up the touch screen. Tap the BOOT button instead to skip it and use the board with that button alone.</li>
+    <li><strong>Tap the four crosses</strong> to set up the touch screen. Tap the BOOT button instead to skip it and use the board with that button alone. The ESP32-S3 boards don't need this step.</li>
     <li><strong>Let it scan.</strong> It sweeps the LTE bands, then checks each likely carrier for a real cell.</li>
     <li><strong>Pick a carrier</strong> from the list, and move around. By a window or outside works best.</li>
   </ol>
@@ -246,11 +246,15 @@
   </div>
   <p>These pictures come from the firmware running on simulated signals.</p>
 
+  <h2>Is it right? Check it against your phone</h2>
+  <p>An Android app that shows cell details, such as Network Cell Info Lite, lists the <strong>PCI</strong> (0 to 503) and band of the tower your phone is using and of its neighbors. Tower Hunter's cell ID is that same PCI. If the same number shows up on the same band in both, it's reading real towers. A PCI that's missing from your phone isn't wrong: phones mostly list their own carrier, and Tower Hunter hears them all.</p>
+
   <h2>If something looks wrong</h2>
   <ul class="after">
     <li><strong>Blank or garbled screen on a 2.8" board:</strong> it has the other display driver. Install the other 2.8" version.</li>
     <li><strong>Colors look like a negative, or red and blue are swapped:</strong> fix it in Setup. The board remembers.</li>
     <li><strong>Taps land in the wrong place:</strong> Setup, then Calibrate touch. Can't reach it? Press BOOT while the title screen shows, just after the start.</li>
+    <li><strong>The ESP32-S3 4.0" board won't start installing:</strong> hold BOOT, tap RESET, let go of BOOT, and click Install again.</li>
     <li><strong>It sees signals in Bands but never confirms a cell,</strong> even at a window: turn on "Mirror the radio (I/Q)" in Setup, scan again, and please <a href="https://github.com/tomtombombadil/CYD-tower-hunter/issues">tell us</a>.</li>
   </ul>
   <p>It only listens to the public signals every tower broadcasts. It never joins the network and can't read calls, texts or data. Cell IDs can give away roughly where you are, so think before posting a screenshot.</p>

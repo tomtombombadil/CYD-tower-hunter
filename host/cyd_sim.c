@@ -14,6 +14,7 @@ typedef void (*text_fn)(const char *s);
 
 uint16_t sim_fb[UI_W * UI_H];
 int sim_w = UI_W, sim_h = UI_H, sim_gain = -1, sim_bad_draws;
+int sim_touch_cal = HW_TOUCH_CAL;
 int64_t sim_us;
 hw_panel_opts_t sim_panel;
 static fill_fn fill;
@@ -36,7 +37,7 @@ void hw_draw(int x, int y, int w, int h) {
     for (int r = 0; r < h; r++)
         for (int c = 0; c < w; c++) {
             uint16_t v = hw_buf[r * w + c];
-            sim_fb[(y + r) * UI_W + x + c] = (uint16_t)(v >> 8 | v << 8);
+            sim_fb[(y + r) * UI_W + x + c] = HW_NATIVE_PIXELS ? v : (uint16_t)(v >> 8 | v << 8);
         }
 }
 bool hw_event(hw_event_t *ev) {

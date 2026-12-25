@@ -31,7 +31,12 @@
 /* Vendor S3 adctrig uses the 64 KiB aperture at 0x3fcd0000 (MAC_DUMP_USAGE=4).
  * The continuous ring also uses the two banks below it. Keep all three, in
  * both DRAM and IRAM aliases, out of the heap and static sections. */
+#ifdef TH_CYD
+/* Tower Hunter takes snapshots only: the heap keeps the two ring banks. */
+SOC_RESERVE_MEMORY_REGION(0x3fcd0000, 0x3fce0000, s3_rf_dump);
+#else
 SOC_RESERVE_MEMORY_REGION(RING_BANK_BASE, RING_BANK_END, s3_rf_dump);
+#endif
 #define IQ_WORDS       16380u
 #define IQ_BUFFER      ((uint32_t *)0x3fcd0000)
 #define SRAM_OWNER_REG 0x600c101cu
@@ -154,7 +159,7 @@ static unsigned probe_source, probe_clock, probe_adc = 4;
 extern void rom_dac_rate_set(unsigned);
 static bool probe_capture;
 #endif
-static bool capture(unsigned n, unsigned divider, unsigned format) {
+static bool acquire_iq(unsigned n, unsigned divider, unsigned *capture_us) {
     if (divider != 0 && divider != 1 && divider != 6) {
         reply("ERR rate\n");
         return false;
@@ -211,8 +216,17 @@ static bool capture(unsigned n, unsigned divider, unsigned format) {
             return false;
         }
     }
+    *capture_us = elapsed;
+    return true;
+}
+
+static bool capture(unsigned n, unsigned divider, unsigned format) {
+    unsigned elapsed;
+    if (!acquire_iq(n, divider, &elapsed)) return false;
     return burst_send_capture(n, format, elapsed);
 }
+
+#ifndef TH_CYD
 
 /* Continuous modes (ring_capture.c). Reports end with one text line:
  * <TAG> status detail units pairs elapsed_us late_max work_max_cycles
@@ -448,6 +462,8 @@ static bool ring_command(const char *line) {
     return true;
 }
 
+#endif /* !TH_CYD */
+
 #define BURST_ID       "S3SDR"
 #define BURST_MAX_RATE 6
 #include "burst_commands.h"
@@ -463,7 +479,9 @@ static void handle_command(char *line) {
 #endif
     if (limits_command(line)) return;
     if (gain_command(line)) return;
+#ifndef TH_CYD
     if (ring_command(line)) return;
+#endif
     if (burst_common_command(line)) return;
     unsigned n;
     unsigned rate __attribute__((unused)); /* only the diagnostic probes use it */
@@ -473,7 +491,11 @@ static void handle_command(char *line) {
 #if CONFIG_ESP_SDR_UART_ENABLED
               "DUALSERIAL "
 #endif
-              "TUNEEXT RX40 RX16 LPFANA GAIN HWAGC IQ8 RING SPEC SPECN SPECCAPS SPECSTAT DCT\n");
+              "TUNEEXT RX40 RX16 LPFANA GAIN HWAGC IQ8"
+#ifndef TH_CYD
+              " RING SPEC SPECN SPECCAPS SPECSTAT DCT"
+#endif
+              "\n");
     } else if (sscanf(line, "BANDWIDTH %u %c", &n, &extra) == 1 &&
                (!n || (n >= RX_BANDWIDTH_MIN && n <= RX_BANDWIDTH_MAX))) {
         rx_filter = rx_bandwidth_dcap(n);
@@ -510,6 +532,32 @@ static void handle_command(char *line) {
         reply("ERR command\n");
 }
 
+#ifdef TH_CYD
+#include "tower/th_app.h"
+/* Small radio API for the Tower Hunter app. */
+bool th_radio_capture(unsigned mhz, unsigned n, uint32_t **buf) {
+    if (mhz != frequency_mhz) {
+        frequency_mhz = mhz;
+        rx_ready = false;
+    }
+    unsigned us;
+    if (!acquire_iq(n, 6, &us)) return false; /* rate code 6 = 16 MS/s */
+    *buf = IQ_BUFFER;
+    return true;
+}
+void th_radio_set_gain(int index) {
+    gain_mode = index < 0 ? GAIN_HARDWARE : GAIN_MANUAL;
+    if (index >= 0) gain_code = (unsigned)index;
+    gain_reconfigure();
+}
+int th_radio_gain_max(void) {
+    return (int)gain_max();
+}
+void th_radio_set_bandwidth(unsigned mhz) {
+    rx_filter = rx_bandwidth_dcap(mhz);
+}
+#endif
+
 void app_main(void) {
     esp_log_level_set("*", ESP_LOG_NONE);
     esp_err_t e = nvs_flash_init();
@@ -518,8 +566,10 @@ void app_main(void) {
         e = nvs_flash_init();
     }
     ESP_ERROR_CHECK(e);
+#ifndef CYD_UART_ONLY
     usb_serial_jtag_driver_config_t usb = {.tx_buffer_size = 8192, .rx_buffer_size = 8192};
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb));
+#endif
     ESP_ERROR_CHECK(esp_event_loop_create_default());
     wifi_init_config_t cfg = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&cfg));
@@ -531,10 +581,18 @@ void app_main(void) {
     ESP_ERROR_CHECK(esp_wifi_set_channel(1, WIFI_SECOND_CHAN_NONE));
     prepare_rx();
     esp_log_level_set("*", ESP_LOG_NONE);
+#ifndef CYD_UART_ONLY
     /* USB may be unplugged when the host uses the UART bridge. */
     (void)usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(100));
     ESP_ERROR_CHECK(usb_serial_jtag_driver_uninstall());
+#endif
     burst_serial_init();
+#ifdef TH_CYD
+    /* Tower Hunter owns the main loop; stock serial commands still work and
+     * pause it (see main/tower/cyd/cyd_app.c). */
+    tower_hunter_run(handle_command);
+#else
     ring_capture_init();
     burst_serial_serve(handle_command);
+#endif
 }

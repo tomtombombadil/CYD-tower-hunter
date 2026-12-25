@@ -1,4 +1,4 @@
-/* Tower Hunter for the Cheap Yellow Display (original ESP32, touch screen).
+/* Tower Hunter for the Cheap Yellow Display (ESP32 and ESP32-S3, touch screen).
  *
  * HUNT   one carrier: level meter, cell ID, and a graph of the last minutes
  * LIST   every carrier found, with live levels side by side
@@ -26,7 +26,7 @@
 #define CYD_VERSION "dev"
 #endif
 
-#define HDR_H (UI_W == 480 ? 27 : 18)
+#define HDR_H S(18)
 #define TAB_H S(40)
 #define BODY_Y (HDR_H + S(4))
 #define BODY_END (UI_H - TAB_H - 4)
@@ -269,6 +269,7 @@ static bool service_host(void) {
 }
 
 /* --- touch calibration ------------------------------------------------------ */
+#if HW_TOUCH_CAL
 static void cross(int x, int y, uint16_t c) {
     ui_fill(x - S(10), y - 1, S(20) + 1, 3, c);
     ui_fill(x - 1, y - S(10), 3, S(20) + 1, c);
@@ -324,6 +325,9 @@ static void calibrate(void) {
         return;
     }
 }
+#else
+static void calibrate(void) {}
+#endif
 
 /* --- scan ------------------------------------------------------------------ */
 static int scan_found;
@@ -353,9 +357,9 @@ static void scan_progress(const th_scan_progress_t *p, void *ctx) {
     scan_phase = p->phase;
     header(C_CYAN, "SCAN  %s  %d/%d", p->phase, p->step + 1, p->steps);
     ui_text(S(6), S(20), FONT_MEDIUM, C_WHITE, C_BLACK, S(140), "%6.1f MHz", p->mhz);
-    ui_text(S(160), S(26), FONT_SMALL, C_DIM, C_BLACK, S(158), "%s", th_band_name(p->mhz));
+    ui_text(X(160), S(26), FONT_SMALL, C_DIM, C_BLACK, S(56), "%s", th_band_name(p->mhz));
     if (!strcmp(p->phase, "verify"))
-        ui_text(S(216), S(26), FONT_SMALL, C_GREEN, C_BLACK, S(102), "found: %d", p->found);
+        ui_text(X(216), S(26), FONT_SMALL, C_GREEN, C_BLACK, S(102), "found: %d", p->found);
     int w = p->steps ? (UI_W - 12) * (p->step + 1) / p->steps : 0;
     ui_fill(6, S(48), w, S(12), C_CYAN);
     ui_fill(6 + w, S(48), UI_W - 12 - w, S(12), C_PANEL);
@@ -446,10 +450,10 @@ static void hunt_static(void) {
     header(C_GREEN, "HUNT %d/%d  %s  %.1f MHz", cur + 1, ncar, c->band, c->mhz);
     clear_body();
     ui_text(S(6), S(21), FONT_SMALL, C_DIM, C_BLACK, 0, "CELL ID");
-    ui_text(S(100), S(21), FONT_SMALL, C_DIM, C_BLACK, 0, "LEVEL");
-    ui_text(S(181), S(68), FONT_SMALL, C_DIM, C_BLACK, 0, "dB");
-    ui_text(S(214), S(27), FONT_SMALL, C_DIM, C_BLACK, 0, "SNR");
-    ui_text(S(214), S(53), FONT_SMALL, C_DIM, C_BLACK, 0, "PEAK");
+    ui_text(X(100), S(21), FONT_SMALL, C_DIM, C_BLACK, 0, "LEVEL");
+    ui_text(X(100) + 3 * ui_font_w(FONT_BIG) + S(3), S(68), FONT_SMALL, C_DIM, C_BLACK, 0, "dB");
+    ui_text(X(214), S(27), FONT_SMALL, C_DIM, C_BLACK, 0, "SNR");
+    ui_text(X(214), S(53), FONT_SMALL, C_DIM, C_BLACK, 0, "PEAK");
     if (ncar > 1) {
         ui_text(S(6), HINT_Y, FONT_SMALL, C_WHITE, C_BLACK, 0, "< PREV");
         ui_text(UI_W - S(6) - 6 * ui_font_w(FONT_SMALL), HINT_Y, FONT_SMALL, C_WHITE, C_BLACK, 0, "NEXT >");
@@ -463,14 +467,14 @@ static void hunt_draw(float level, float peak, int pci, float snr, int npci, boo
     int big = 3 * ui_font_w(FONT_BIG);
     if (pci >= 0) ui_text(S(6), S(38), FONT_BIG, age_s > 8 ? C_DIM : C_WHITE, C_BLACK, big, "%d", pci);
     else ui_text(S(6), S(38), FONT_BIG, C_DIM, C_BLACK, big, "---");
-    ui_text(S(100), S(38), FONT_BIG, level_color(level), C_BLACK, big, "%+.0f", level);
-    if (snr > -50 && age_s <= 8) ui_text(S(252), S(22), FONT_MEDIUM, C_WHITE, C_BLACK, S(62), "%.0f", snr);
-    else ui_text(S(252), S(22), FONT_MEDIUM, C_DIM, C_BLACK, S(62), "--");
-    ui_text(S(252), S(48), FONT_MEDIUM, C_CYAN, C_BLACK, S(62), "%+.0f", peak);
+    ui_text(X(100), S(38), FONT_BIG, level_color(level), C_BLACK, big, "%+.0f", level);
+    if (snr > -50 && age_s <= 8) ui_text(X(214) + S(38), S(22), FONT_MEDIUM, C_WHITE, C_BLACK, S(62), "%.0f", snr);
+    else ui_text(X(214) + S(38), S(22), FONT_MEDIUM, C_DIM, C_BLACK, S(62), "--");
+    ui_text(X(214) + S(38), S(48), FONT_MEDIUM, C_CYAN, C_BLACK, S(62), "%+.0f", peak);
     char seen[32] = "no ID yet";
     if (pci >= 0 && age_s < 100) snprintf(seen, sizeof(seen), "ID %ds ago", age_s);
     else if (pci >= 0) snprintf(seen, sizeof(seen), "ID %dm ago", age_s / 60 > 99 ? 99 : age_s / 60);
-    ui_text(S(214), S(75), FONT_SMALL, C_DIM, C_BLACK, S(104), "%s", seen);
+    ui_text(X(214), S(75), FONT_SMALL, C_DIM, C_BLACK, S(104), "%s", seen);
     meter(6, S(93), UI_W - 12, S(12), level, peak);
     int secs = hist_n * HIST_MS / 1000;
     char more[32] = "";
@@ -690,41 +694,48 @@ static void bands(void) {
 
 /* --- setup ------------------------------------------------------------------ */
 static void setup(void) {
-    enum { ROWS = 5 };
-    int rh = (BODY_END - BODY_Y - ui_font_h(FONT_SMALL)) / ROWS;
+    enum { CALIBRATE, TURN, INVERT, SWAP, MIRROR };
+    static const struct { int id; const char *name; } row[] = {
+#if HW_TOUCH_CAL
+        {CALIBRATE, "Calibrate touch"},
+#endif
+        {TURN, "Turn screen 180"},
+#if HW_COLOR_OPTS
+        {INVERT, "Invert colors"},
+        {SWAP, "Swap red and blue"},
+#endif
+        {MIRROR, "Mirror the radio (I/Q)"},
+    };
+    enum { ROWS = sizeof(row) / sizeof(row[0]) };
+    int rh = (BODY_END - BODY_Y - ui_font_h(FONT_SMALL)) / 5;
     bool redraw = true;
     while (!leave) {
         if (service_host()) redraw = true;
         action_t a = next_action();
         if (common_action(&a)) return;
         if (a.type == ACT_NEXT) { go(SCR_HUNT); return; }
-        if (a.type == ACT_BODY && a.y >= BODY_Y) {
-            int r = (a.y - BODY_Y) / rh;
-            if (r == 0) { pending_cal = true; return; }
-            if (r == 1) cfg.panel.rotate180 ^= 1;
-            if (r == 2) cfg.panel.invert ^= 1;
-            if (r == 3) cfg.panel.swap_rb ^= 1;
-            if (r == 4) th_iq_flip = cfg.iq_flip ^= 1;
-            if (r > 0 && r < ROWS) {
-                hw_panel_opts(&cfg.panel);
-                cfg_save();
-                redraw = true;
+        int r = a.type == ACT_BODY && a.y >= BODY_Y ? (a.y - BODY_Y) / rh : ROWS;
+        if (r < ROWS) {
+            switch (row[r].id) {
+            case CALIBRATE: pending_cal = true; return;
+            case TURN: cfg.panel.rotate180 ^= 1; break;
+            case INVERT: cfg.panel.invert ^= 1; break;
+            case SWAP: cfg.panel.swap_rb ^= 1; break;
+            default: th_iq_flip = cfg.iq_flip ^= 1; break;
             }
+            hw_panel_opts(&cfg.panel);
+            cfg_save();
+            redraw = true;
         }
         if (redraw) {
             header(C_GREEN, "SETUP");
             clear_body();
-            const struct { const char *name, *value; } row[ROWS] = {
-                {"Calibrate touch", "tap"},
-                {"Turn screen 180", cfg.panel.rotate180 ? "on" : "off"},
-                {"Invert colors", cfg.panel.invert ? "on" : "off"},
-                {"Swap red and blue", cfg.panel.swap_rb ? "on" : "off"},
-                {"Mirror the radio (I/Q)", cfg.iq_flip ? "on" : "off"},
-            };
+            const bool on[] = {false, cfg.panel.rotate180, cfg.panel.invert, cfg.panel.swap_rb, cfg.iq_flip};
             for (int i = 0; i < ROWS; i++) {
                 int y = BODY_Y + i * rh, ty = y + (rh - ui_font_h(FONT_SMALL)) / 2;
                 ui_text(S(6), ty, FONT_SMALL, C_WHITE, C_BLACK, 0, "%s", row[i].name);
-                ui_text(S(280), ty, FONT_SMALL, C_AMBER, C_BLACK, 0, "%s", row[i].value);
+                ui_text(X(280), ty, FONT_SMALL, C_AMBER, C_BLACK, 0, "%s",
+                        row[i].id == CALIBRATE ? "tap" : on[row[i].id] ? "on" : "off");
                 ui_fill(0, y + rh - 1, UI_W, 1, C_PANEL);
             }
             char crystal[24] = "crystal ?";
@@ -744,7 +755,7 @@ static void splash(void) {
     ui_text(S(14), S(50), FONT_MEDIUM, C_GREEN, C_BLACK, 0, "TOWER HUNTER");
     ui_text(S(14), S(82), FONT_SMALL, C_WHITE, C_BLACK, 0, "LTE cell finder, receive only");
     ui_text(S(14), S(102), FONT_SMALL, C_DIM, C_BLACK, 0, "CYD version " CYD_VERSION);
-    if (cfg.cal_ok) ui_text(S(14), S(150), FONT_SMALL, C_DIM, C_BLACK, 0, "BOOT button now: redo touch setup");
+    if (HW_TOUCH_CAL && cfg.cal_ok) ui_text(S(14), S(150), FONT_SMALL, C_DIM, C_BLACK, 0, "BOOT button now: redo touch setup");
 }
 
 void tower_hunter_run(void (*stock)(char *line)) {
@@ -752,6 +763,10 @@ void tower_hunter_run(void (*stock)(char *line)) {
     if (!hw_load("cyd", &cfg, sizeof(cfg)) || cfg.size != sizeof(cfg)) {
         memset(&cfg, 0, sizeof(cfg));
         cfg.size = sizeof(cfg);
+    }
+    if (!HW_TOUCH_CAL) {        /* already in screen pixels */
+        memcpy(cfg.cal, (const float[6]){1, 0, 0, 0, 1, 0}, sizeof(cfg.cal));
+        cfg.cal_ok = true;
     }
     th_iq_flip = cfg.iq_flip;
     hw_init(&cfg.panel);

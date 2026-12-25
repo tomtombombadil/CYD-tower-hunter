@@ -6,7 +6,11 @@
   {"name": "TTB-CYD-TowerHunter_3.2in_ST7789_Resistive", "build": "32_ST7789", "title": "3.2\" ST7789 Resistive",
    "hint": "Back reads: 3.2\" LCD Display, ESP32-32E, 240x320, Resistive Touch.", "tested": false},
   {"name": "TTB-CYD-TowerHunter_3.5in_ST7796_Resistive", "build": "35_40_ST7796", "title": "3.5\" ST7796 Resistive",
-   "hint": "Back reads: 3.5\" LCD Display, ESP32-32E, 320x480, Resistive Touch.", "tested": false},
+   "hint": "Back reads: 3.5\" LCD Display, ESP32-32E, 320x480, Resistive Touch.", "tested": true},
   {"name": "TTB-CYD-TowerHunter_4.0in_ST7796_Resistive", "build": "35_40_ST7796", "title": "4.0\" ST7796 Resistive",
-   "hint": "Back reads: 4.0\" LCD Display, ESP32-32E, 320x480, Resistive Touch.", "tested": false}
+   "hint": "Back reads: 4.0\" LCD Display, ESP32-32E, 320x480, Resistive Touch.", "tested": false},
+  {"name": "TTB-CYD-TowerHunter_4.0in_ST7796_Capacitive_ESP32-S3", "build": "40_ST7796_S3", "chip": "ESP32-S3", "title": "4.0\" ST7796 Capacitive (ESP32-S3)",
+   "hint": "The ESP32-S3 board with a 4.0\" 480x320 capacitive touch screen, an SD slot and a speaker socket (sold as FNK0104, the 4.0\" ST7796 model). Not the ESP32-32E 4.0\" (resistive).", "tested": false},
+  {"name": "TTB-CYD-TowerHunter_5.0in_Capacitive_ESP32-S3", "build": "50_RGB_S3", "chip": "ESP32-S3", "title": "5.0\" 800x480 IPS Capacitive (ESP32-S3)",
+   "hint": "The ESP32-S3 board with a 5.0\" 800x480 IPS capacitive touch screen, an SD slot and a speaker socket, sold as Freenove FNK0115Q and as the Hosyond 5\" 800x480 ESP32-S3 IPS display.", "tested": false}
 ]

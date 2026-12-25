@@ -1,9 +1,15 @@
 /* Drawing for the CYD app. Layouts are written for a 320-pixel-wide screen and
- * scaled by S() on the 480-pixel boards, whose fonts are 1.5 times as large. */
+ * scaled by S(): 1.5 on the 480x320 boards and 2 on the 800x480 one, with fonts
+ * to match. X() spreads columns over the whole width. */
 #pragma once
 #include "cyd_hw.h"
 
+#if UI_W == 800
+#define S(v) ((v) * 2)
+#else
 #define S(v) ((v) * UI_W / 320)
+#endif
+#define X(v) ((v) * UI_W / 320)
 
 #define RGB(r, g, b) ((uint16_t)((((r) & 0xf8) << 8) | (((g) & 0xfc) << 3) | ((b) >> 3)))
 #define C_BLACK RGB(0, 0, 0)

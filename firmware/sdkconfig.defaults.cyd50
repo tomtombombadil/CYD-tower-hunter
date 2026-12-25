@@ -1,0 +1,11 @@
+# The 5.0" ESP32-S3 board. Use after sdkconfig.defaults.cyd.
+# The 800x480 frame buffer lives in the chip's octal PSRAM.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_ESP32S3_DATA_CACHE_LINE_64B=y
+# Saving a setting pauses the PSRAM: resync the picture every frame.
+CONFIG_LCD_RGB_RESTART_IN_VSYNC=y
+# The USB pins are the touch chip's; serial goes through the CH340 on UART0.
+CONFIG_ESP_CONSOLE_UART_DEFAULT=y
+# CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG is not set

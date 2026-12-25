@@ -3,13 +3,15 @@
 #include <stdarg.h>
 #include <stdio.h>
 
-#if UI_W == 480
+#if UI_W == 800
+#include "cyd_font_800.h"
+#elif UI_W == 480
 #include "cyd_font_480.h"
 #else
 #include "th_font.h"
 #endif
 
-static inline uint16_t swap(uint16_t c) { return (uint16_t)((c >> 8) | (c << 8)); }
+static inline uint16_t swap(uint16_t c) { return HW_NATIVE_PIXELS ? c : (uint16_t)((c >> 8) | (c << 8)); }
 
 void ui_fill(int x, int y, int w, int h, uint16_t color) {
     if (x < 0) { w += x; x = 0; }

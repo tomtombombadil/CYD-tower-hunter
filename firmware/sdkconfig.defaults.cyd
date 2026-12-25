@@ -1,5 +1,5 @@
-# Tower Hunter on the original ESP32 Cheap Yellow Displays (4 MB flash).
-# Use after sdkconfig.defaults.esp32.
+# Tower Hunter on the Cheap Yellow Displays (4 MB of flash is enough).
+# Use after sdkconfig.defaults.esp32 or .esp32s3.
 CONFIG_ESPTOOLPY_FLASHSIZE_4MB=y
 CONFIG_PARTITION_TABLE_CUSTOM=y
 CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions-cyd.csv"

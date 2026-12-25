@@ -2,7 +2,7 @@
 
 **Find LTE cell towers with a "Cheap Yellow Display" and nothing else.**
 
-A port of [Tower Hunter](https://github.com/jcpsimmons/tower-hunter) from a 1.47" ESP32-C6 board to the common ESP32 touch-screen boards (CYDs). It uses the ESP32's own Wi-Fi radio as a receiver, finds LTE carriers, reads each cell's ID, and shows a live signal meter you can walk around with.
+A port of [Tower Hunter](https://github.com/jcpsimmons/tower-hunter) from a 1.47" ESP32-C6 board to the common ESP32 and ESP32-S3 touch-screen boards (CYDs). It uses the chip's own Wi-Fi radio as a receiver, finds LTE carriers, reads each cell's ID, and shows a live signal meter you can walk around with.
 
 | Hunt | List | Bands |
 |---|---|---|
@@ -10,7 +10,7 @@ A port of [Tower Hunter](https://github.com/jcpsimmons/tower-hunter) from a 1.47
 
 *These pictures come from the firmware running on simulated signals.*
 
-> **Status: not yet tried on a real board.** The app passes its tests on synthetic LTE signals, and the ESP32 build runs in an emulator. The radio, the screens and the touch panels still need a first run on hardware. Please [open an issue](https://github.com/tomtombombadil/CYD-tower-hunter/issues) with what you see.
+> **Status:** runs on the 3.5" board. The others haven't been tried on hardware yet, including both ESP32-S3 boards. Please [open an issue](https://github.com/tomtombombadil/CYD-tower-hunter/issues) with what you see.
 
 ## Install
 
@@ -23,10 +23,12 @@ A port of [Tower Hunter](https://github.com/jcpsimmons/tower-hunter) from a 1.47
 | 3.2" ESP32-32E, 240x320 | `TTB-CYD-TowerHunter_3.2in_ST7789_Resistive` |
 | 3.5" ESP32-32E, 320x480 | `TTB-CYD-TowerHunter_3.5in_ST7796_Resistive` |
 | 4.0" ESP32-32E, 320x480 | `TTB-CYD-TowerHunter_4.0in_ST7796_Resistive` |
+| 4.0" ESP32-**S3**, 480x320 capacitive touch (FNK0104, ST7796 model) | `TTB-CYD-TowerHunter_4.0in_ST7796_Capacitive_ESP32-S3` |
+| 5.0" ESP32-**S3**, 800x480 capacitive touch (FNK0115Q, Hosyond) | `TTB-CYD-TowerHunter_5.0in_Capacitive_ESP32-S3` |
 
-The ESP32-S3 boards aren't supported yet. The ESP32-C5 board is a poor fit: its radio only tunes down to about 2200 MHz, which misses the main US LTE bands here (2/25 and 4/66).
+The ESP32-C5 board is a poor fit: its radio only tunes down to about 2200 MHz, which misses the main US LTE bands here (2/25 and 4/66).
 
-To flash by hand, download the file from the installer page and use PowerShell (change `COM5` to your port):
+To flash by hand, download the file from the installer page and use PowerShell (change `COM5` to your port, and `esp32` to `esp32s3` for the S3 boards):
 
 ```powershell
 python -m venv esptool-venv
@@ -36,7 +38,7 @@ python -m venv esptool-venv
 
 ## Use
 
-On the first start, tap the four crosses to set up the touch screen. Then it scans by itself.
+On the first start, tap the four crosses to set up the touch screen (the ESP32-S3 boards skip this). Then it scans by itself.
 
 | Screen | What it does |
 |---|---|
@@ -50,10 +52,16 @@ The **BOOT** button works without the touch screen: tap for the next carrier, ho
 
 ### What differs from the ESP32-C6 version
 
-- A 320x240 or 480x320 touch screen instead of 320x172 with one button.
+- A 320x240, 480x320 or 800x480 touch screen instead of 320x172 with one button.
 - New List, Bands and Setup screens, and a graph that covers minutes instead of seconds.
-- The radio reaches lower: about 1850 MHz instead of 1950, so it can cover all of band 2/25.
+- The radio reaches lower: about 1850 MHz instead of 1950 in ESP-SDR's measurements, so it can cover all of band 2/25.
 - The detector is the same code.
+
+### Check it against your phone
+
+The cell ID is the LTE **PCI** (0 to 503). An Android app that shows cell details, such as Network Cell Info Lite, lists the PCI and band your phone is using, and its neighbors. The same number on the same band in both means Tower Hunter is reading real towers. A PCI that your phone doesn't list isn't wrong: phones mostly report their own carrier's cells.
+
+The app also guards against false IDs: a cell counts only after two separate snapshots agree on the same ID and frequency.
 
 ### Limits
 
@@ -89,7 +97,7 @@ idf.py -B build-cyd "-DIDF_TARGET=esp32" "-DCYD_BOARD=28_ST7789" "-DSDKCONFIG=bu
 idf.py -B build-cyd "-DSDKCONFIG=build-cyd/sdkconfig" -p COM5 flash
 ```
 
-`CYD_BOARD` is a `build` name from [cyd-boards.json](firmware/cyd-boards.json). The CYD code is in `firmware/main/tower/cyd`: `cyd_app.c` (screens), `cyd_ui.c` (drawing), `cyd_hw.c` (display, touch, button), `cyd_board.h` (pins). `host/test_cyd_app.py` runs the whole app against synthetic towers and can save a picture of each screen.
+`CYD_BOARD` is a `build` name from [cyd-boards.json](firmware/cyd-boards.json). For the S3 boards use `esp32s3` in place of both `esp32`s, and for the 5.0" add `;sdkconfig.defaults.cyd50` to the defaults. The CYD code is in `firmware/main/tower/cyd`: `cyd_app.c` (screens), `cyd_ui.c` (drawing), `cyd_lcd.c` and `cyd_touch.c` (drivers), `cyd_hw.c` (buttons, storage, serial), `cyd_board.h` (pins). `host/test_cyd_app.py` runs the whole app against synthetic towers and can save a picture of each screen.
 
 The original ESP32-C6 version still builds from this repo; see [its README](docs/ESP32-C6.md).
 

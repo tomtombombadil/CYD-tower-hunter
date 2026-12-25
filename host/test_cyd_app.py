@@ -64,6 +64,7 @@ class Board:
         self.build, self.shots, self.log, self.n = build, shots, [], 0
         self.w = ct.c_int.in_dll(self.lib, "sim_w").value
         self.h = ct.c_int.in_dll(self.lib, "sim_h").value
+        self.cal = ct.c_int.in_dll(self.lib, "sim_touch_cal").value         # resistive touch
         self.error = None
 
     def now(self):
@@ -78,7 +79,10 @@ class Board:
         return rgb
 
     def raw(self, x, y):
-        """Raw readings of a panel with swapped, reversed and skewed axes."""
+        """Raw readings of a panel with swapped, reversed and skewed axes.
+        Capacitive panels report pixels."""
+        if not self.cal:
+            return int(x), int(y)
         return int(3700 - y * 3300 / self.h + x * 0.2), int(300 + x * 3400 / self.w - y * 0.1)
 
     def touch(self, x, y):
@@ -131,7 +135,7 @@ class Board:
 def full_tour(b):
     m = (24 * b.w // 320)
     yield 2.5
-    for x, y in ((m, m), (b.w - m, m), (m, b.h - m), (b.w - m, b.h - m)):
+    for x, y in ((m, m), (b.w - m, m), (m, b.h - m), (b.w - m, b.h - m)) if b.cal else ():
         b.shot("calibrate")
         yield TOUCH, x, y
     yield 0.6
@@ -201,8 +205,8 @@ def full_tour(b):
     yield b.tab(4)
     yield 0.5
     b.shot("setup")
-    body = lambda r: b.touch(0.5, 0.1 + (r + 0.5) * 0.127)
-    yield body(1)                               # turn the screen
+    row = 1 if b.cal else 0
+    yield b.touch(0.5, 0.1 + (row + 0.5) * 0.127)   # turn the screen
     yield 0.5
     assert b.raw_turned()
     # The panel is glued to the glass: the same spot now reads turned round.
@@ -233,7 +237,8 @@ def no_signal(b):
     keep, CELLS = CELLS, []
     try:
         yield 2.5
-        yield TAP, 0, 0                         # skip calibration
+        if b.cal:
+            yield TAP, 0, 0                     # skip calibration
         while not any(isinstance(d, dict) and d.get("event") == "scan_done" for d in b.log):
             yield 1
         yield 0.5
@@ -247,7 +252,7 @@ def main():
     p = argparse.ArgumentParser()
     p.add_argument("--shots", type=pathlib.Path)
     a = p.parse_args()
-    for build in ("28_ST7789", "35_40_ST7796"):
+    for build in ("28_ST7789", "35_40_ST7796", "40_ST7796_S3", "50_RGB_S3"):
         print(build)
         Board(build, a.shots).run(full_tour)
         Board(build, a.shots).run(no_signal)

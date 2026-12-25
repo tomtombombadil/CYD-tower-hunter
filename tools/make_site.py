@@ -40,7 +40,7 @@ def main():
             "new_install_prompt_erase": True,
             # Merged image (bootloader + partitions + app) from 0x0. ?v=: a
             # browser must not reuse the last version's cached copy.
-            "builds": [{"chipFamily": "ESP32",
+            "builds": [{"chipFamily": b.get("chip", "ESP32"),
                         "parts": [{"path": f"../firmware/{b['file']}?v={a.version}", "offset": 0}]}],
         }, indent=2), encoding="utf-8")
         print("added", b["file"])

@@ -19,6 +19,12 @@
 #include "esp_private/usb_console.h"
 #endif
 
+#ifdef CYD_UART_ONLY
+/* This board uses the USB pins for something else. */
+#undef SOC_USB_SERIAL_JTAG_SUPPORTED
+#define SOC_USB_SERIAL_JTAG_SUPPORTED 0
+#endif
+
 #ifndef CONFIG_ESP_SDR_UART_BAUD
 #define CONFIG_ESP_SDR_UART_BAUD 2000000
 #endif

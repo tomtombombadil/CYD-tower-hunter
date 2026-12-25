@@ -5,7 +5,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#if defined(CYD_BOARD_35_40_ST7796)
+#if defined(CYD_BOARD_50_RGB_S3)
+#define UI_W 800
+#define UI_H 480
+#define HW_NATIVE_PIXELS 1      /* hw_buf is plain RGB565 */
+#define HW_COLOR_OPTS 0         /* no controller to invert or swap colours */
+#elif defined(CYD_BOARD_35_40_ST7796) || defined(CYD_BOARD_40_ST7796_S3)
 #define UI_W 480
 #define UI_H 320
 #else
@@ -13,13 +18,24 @@
 #define UI_H 240
 #endif
 
+#ifndef HW_COLOR_OPTS
+#define HW_NATIVE_PIXELS 0
+#define HW_COLOR_OPTS 1
+#endif
+/* Resistive panels need calibrating; capacitive ones report screen pixels. */
+#if defined(CYD_BOARD_40_ST7796_S3) || defined(CYD_BOARD_50_RGB_S3)
+#define HW_TOUCH_CAL 0
+#else
+#define HW_TOUCH_CAL 1
+#endif
+
 #define HW_BUF_PX (UI_W * 8)
-extern uint16_t *hw_buf;        /* pixels to send: RGB565, byte-swapped */
+extern uint16_t *hw_buf;        /* pixels to send: RGB565, byte-swapped for SPI */
 
 typedef enum { EV_NONE, EV_TAP, EV_HOLD, EV_TOUCH } ev_type_t;
 typedef struct {
     ev_type_t type;             /* EV_TAP and EV_HOLD are the BOOT button */
-    int16_t x, y;               /* EV_TOUCH: raw 12-bit touch readings */
+    int16_t x, y;               /* EV_TOUCH: raw readings, or pixels (HW_TOUCH_CAL 0) */
 } hw_event_t;
 
 typedef struct {
